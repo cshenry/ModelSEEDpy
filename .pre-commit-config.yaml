@@ -8,7 +8,7 @@ repos:
         exclude: ^modelseedpy/data/templates/template_gram_(neg|pos)\.json$
       - id: debug-statements
       - id: check-added-large-files
-        exclude: ^modelseedpy/data/templates/template_gram_(neg|pos)\.json$
+        exclude: ^modelseedpy/data/templates/template_gram_(neg|pos)\.json$|^modelseedpy/data/categories/
       - id: check-ast
       - id: check-byte-order-marker
       - id: check-case-conflict
