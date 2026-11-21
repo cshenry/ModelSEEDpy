@@ -648,7 +648,11 @@ class GapfillingPkg(BaseFBAPkg):
             "minimum_obj"
         ]
         self.model.objective = self.parameters["gfobj"]
-        if solution.objective_value < self.parameters["minimum_obj"]:
+        if (
+            solution.status != "optimal"
+            or solution.objective_value is None
+            or solution.objective_value < self.parameters["minimum_obj"]
+        ):
             return False
         return True
 

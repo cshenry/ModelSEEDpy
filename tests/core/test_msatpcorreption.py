@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
 import pytest
 import json
 import cobra
 from modelseedpy.core.mstemplate import MSTemplateBuilder
 from modelseedpy import MSATPCorrection, MSMedia
+from modelseedpy.fbapkg.gapfillingpkg import GapfillingPkg
 
 
 @pytest.fixture
@@ -296,3 +299,89 @@ def test_ms_atp_correction_and_gap_fill1(
     gap_fill.integrate_gapfill_solution(result)
 
     # TODO: add some model testing assertion
+
+
+def test_infeasible_atp_medium_is_reported_failed(get_model, template, monkeypatch):
+    """An ATP medium the model cannot grow on must be queued for gapfilling,
+    not crash the evaluation.
+
+    cobra reports ``objective_value is None`` for an infeasible solve.
+    ``evaluate_growth_media`` used to compare that value against
+    ``minimum_obj`` *before* it looked at ``solution.status``, so an
+    unsatisfiable medium raised ``TypeError: '<' not supported between
+    instances of 'NoneType' and 'int'`` instead of being recorded as failed.
+    Observed on KBDL builds, where a medium whose compounds do not match the
+    model took down the whole ATP correction.
+
+    The guard has to test ``status`` first and ``is None`` second, so that a
+    ``None`` objective takes the same branch a below-minimum objective takes.
+    """
+    model = get_model()
+    # A non-zero ATP demand makes the solve on an unusable medium infeasible
+    # rather than merely zero-valued.
+    model.reactions.ATPM_c0.lower_bound = 8.39
+    medium = MSMedia.from_dict({"cpd99999": (-10, 1000)})
+    medium.id = "unmatched"
+    correction = MSATPCorrection(
+        model, template, atp_hydrolysis_id="ATPM_c0", load_default_medias=False
+    )
+    correction.atp_medias = [(medium, 5)]
+    monkeypatch.setattr(correction, "disable_noncore_reactions", lambda: None)
+    # ``evaluate_growth_media`` takes no "skip gapfilling" argument here, and
+    # builds ``self.msgapfill`` in ``__init__``, so the gapfilling step is
+    # stubbed rather than switched off.  Returning ``{}`` leaves the stats
+    # entry at the ``None`` the prescreen wrote.
+    correction.msgapfill = SimpleNamespace(
+        default_gapfill_templates=[],
+        lp_filename=None,
+        run_multi_gapfill=lambda *args, **kwargs: {},
+    )
+    optimize = model.optimize
+
+    def infeasible_with_none():
+        solution = optimize()
+        assert solution.status == "infeasible"
+        # Some solver versions return NaN; exercise the None result reported by KBDL.
+        solution.objective_value = None
+        return solution
+
+    monkeypatch.setattr(model, "optimize", infeasible_with_none)
+
+    assert correction.evaluate_growth_media() == {"unmatched": None}
+    assert correction.media_gapfill_stats[medium] is None
+
+
+@pytest.mark.parametrize(
+    "status,value", [("infeasible", None), ("optimal", None), ("unbounded", 100)]
+)
+def test_gapfill_database_rejects_unusable_solution(status, value):
+    """``test_gapfill_database`` must reject any solve that is not usably optimal.
+
+    The bare ``objective_value < minimum_obj`` comparison had two failure
+    modes: an infeasible solve carrying ``None`` raised ``TypeError``, and an
+    ``unbounded`` solve carrying a large value compared as "above minimum" and
+    so was accepted as a usable gapfilling database.  Non-optimal, and ``None``,
+    must both take the same branch the below-minimum comparison takes.
+
+    ``GapfillingPkg`` is built with ``object.__new__`` and hand-populated
+    because its real ``__init__`` needs a cobra model and a package manager,
+    neither of which this guard depends on.
+    """
+    pkg = object.__new__(GapfillingPkg)
+    pkg.model = SimpleNamespace(
+        objective=None,
+        optimize=Mock(
+            return_value=SimpleNamespace(status=status, objective_value=value)
+        ),
+    )
+    pkg.parameters = {"minimum_obj": 1, "origobj": "original", "gfobj": "gapfill"}
+    # The minimum-objective bound is driven through ObjConstPkg's constraint
+    # rather than through a helper method.
+    constraint = SimpleNamespace(lb=0)
+    pkg.pkgmgr = SimpleNamespace(
+        getpkg=Mock(
+            return_value=SimpleNamespace(constraints={"objc": {"1": constraint}})
+        )
+    )
+
+    assert pkg.test_gapfill_database() is False

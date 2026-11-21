@@ -323,8 +323,9 @@ class MSATPCorrection:
                 output[media.id] = solution.objective_value
 
                 if (
-                    solution.objective_value < minimum_obj
-                    or solution.status != "optimal"
+                    solution.status != "optimal"
+                    or solution.objective_value is None
+                    or solution.objective_value < minimum_obj
                 ):
                     media_list.append(media)
                     min_objectives[media] = minimum_obj
