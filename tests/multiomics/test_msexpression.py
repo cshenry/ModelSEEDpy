@@ -800,9 +800,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Call fit_model_expression_to_data
-        solution = expression.fit_model_expression_to_data(
+        output = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
+        solution = output["solution"]
 
         # Verify solution is optimal
         self.assertEqual(solution.status, "optimal")
@@ -884,9 +885,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Call fit_model_expression_to_data - should convert to reaction level
-        solution = expression.fit_model_expression_to_data(
+        output = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
+        solution = output["solution"]
 
         # Verify optimization succeeded
         self.assertEqual(solution.status, "optimal")
@@ -932,8 +934,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         self.assertIn("Models must match", str(context.exception))
 
     def test_fit_model_flux_type_transformations(self):
-        """Task 5.8: Test type transformations to RelativeAbundance."""
-        # Test FPKM transformation
+        """Task 5.8: FPKM input is rejected; callers convert to RelativeAbundance first."""
         df_fpkm = pd.DataFrame(
             {
                 "gene_id": ["gene1", "gene2", "gene3"],
@@ -949,15 +950,15 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         model_util = MSModelUtil.get(self.model)
 
-        # Should transform FPKM to RelativeAbundance
-        solution = expression_fpkm.fit_model_expression_to_data(
-            model=model_util,
-            condition="condition1",
-            activation_threshold=0.1,  # Lower threshold for transformed data
-            deactivation_threshold=0.01,
-        )
+        with self.assertRaises(ValueError) as context:
+            expression_fpkm.fit_model_expression_to_data(
+                model=model_util,
+                condition="condition1",
+                activation_threshold=0.1,
+                deactivation_threshold=0.01,
+            )
 
-        self.assertEqual(solution.status, "optimal")
+        self.assertIn("relative abundance or normalized ratios", str(context.exception))
 
         # Verify original data is unchanged
         self.assertEqual(expression_fpkm.type, "FPKM")
@@ -984,17 +985,18 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Use custom thresholds
-        solution = expression.fit_model_expression_to_data(
+        output = expression.fit_model_expression_to_data(
             model=model_util,
             condition="condition1",
             activation_threshold=0.1,  # gene1 should be activated
             deactivation_threshold=0.01,  # gene3 should be deactivated
         )
+        solution = output["solution"]
 
         self.assertEqual(solution.status, "optimal")
 
     def test_fit_model_flux_no_activated_reactions(self):
-        """Task 5.10: Test error when no reactions above threshold."""
+        """Task 5.10: Nothing above the activation threshold: fit runs, nothing activated."""
         df = pd.DataFrame(
             {
                 "gene_id": ["gene1", "gene2", "gene3"],
@@ -1014,14 +1016,12 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Use very high threshold - no reactions should be activated
-        with self.assertRaises(ValueError) as context:
-            expression.fit_model_expression_to_data(
-                model=model_util, condition="condition1", activation_threshold=10.0
-            )
-
-        self.assertIn(
-            "No reactions have expression values above", str(context.exception)
+        output = expression.fit_model_expression_to_data(
+            model=model_util, condition="condition1", activation_threshold=10.0
         )
+
+        self.assertEqual(output["solution"].status, "optimal")
+        self.assertEqual(output["on_on"] + output["on_off"], [])
 
     def test_fit_model_flux_all_reactions_activated(self):
         """Task 5.11: Test with very low threshold - all reactions activated."""
@@ -1041,12 +1041,13 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Use very low thresholds
-        solution = expression.fit_model_expression_to_data(
+        output = expression.fit_model_expression_to_data(
             model=model_util,
             condition="condition1",
             activation_threshold=0.00001,
             deactivation_threshold=0.000001,
         )
+        solution = output["solution"]
 
         # Should still succeed with all reactions activated
         self.assertEqual(solution.status, "optimal")
@@ -1071,9 +1072,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Should handle missing data gracefully
-        solution = expression.fit_model_expression_to_data(
+        output = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
+        solution = output["solution"]
 
         # Optimization should still work
         self.assertEqual(solution.status, "optimal")
@@ -1109,7 +1111,7 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         # Verify all succeeded
         for cond, sol in solutions.items():
-            self.assertEqual(sol.status, "optimal")
+            self.assertEqual(sol["solution"].status, "optimal")
 
         # Verify original data unchanged
         self.assertEqual(expression.type, "RelativeAbundance")
