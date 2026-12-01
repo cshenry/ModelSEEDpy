@@ -68,7 +68,7 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
         """Test basic loading from DataFrame."""
         expr = MSExpression.from_dataframe(
             self.test_df,
-            genome=self.genome,
+            genome_or_model=self.genome,
             create_missing_features=False,
             id_column="gene_id",
             type="RelativeAbundance",
@@ -81,7 +81,7 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
     def test_from_dataframe_bulk_loading(self):
         """Test that data is loaded in bulk, not row-by-row."""
         expr = MSExpression.from_dataframe(
-            self.test_df, genome=self.genome, id_column="gene_id"
+            self.test_df, genome_or_model=self.genome, id_column="gene_id"
         )
 
         # Verify all values are loaded correctly
@@ -95,7 +95,10 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
         df["metadata"] = ["A", "B", "C"]
 
         expr = MSExpression.from_dataframe(
-            df, genome=self.genome, ignore_columns=["metadata"], id_column="gene_id"
+            df,
+            genome_or_model=self.genome,
+            ignore_columns=["metadata"],
+            id_column="gene_id",
         )
 
         self.assertEqual(len(expr.conditions), 3)
@@ -108,7 +111,7 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
 
         expr = MSExpression.from_dataframe(
             df,
-            genome=self.genome,
+            genome_or_model=self.genome,
             description_column="description",
             id_column="gene_id",
         )
@@ -118,7 +121,7 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
 
     def test_from_dataframe_default_id_column(self):
         """Test that first column is used as ID if id_column not specified."""
-        expr = MSExpression.from_dataframe(self.test_df, genome=self.genome)
+        expr = MSExpression.from_dataframe(self.test_df, genome_or_model=self.genome)
 
         self.assertEqual(len(expr.features), 3)
         self.assertIn("gene1", expr.features)
@@ -130,7 +133,10 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
         )
 
         expr = MSExpression.from_dataframe(
-            df, genome=self.genome, create_missing_features=True, id_column="gene_id"
+            df,
+            genome_or_model=self.genome,
+            create_missing_features=True,
+            id_column="gene_id",
         )
 
         # gene_new should be created
@@ -146,7 +152,9 @@ class TestDataLoadingFromDataFrame(unittest.TestCase):
             }
         )
 
-        expr = MSExpression.from_dataframe(df, genome=self.genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=self.genome, id_column="gene_id"
+        )
 
         # NaN should be converted to None in API
         self.assertIsNone(expr.get_value("gene2", "condition1"))
@@ -264,7 +272,9 @@ class TestStatisticalMethods(unittest.TestCase):
         for i in range(1, 5):
             genome.features.append(MSFeature(f"gene{i}", ""))
 
-        self.expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        self.expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
     def test_condition_average_value(self):
         """Test MSCondition.average_value using pandas."""
@@ -338,7 +348,9 @@ class TestValueRetrievalAndManipulation(unittest.TestCase):
         genome.features.append(MSFeature("gene1", ""))
         genome.features.append(MSFeature("gene2", ""))
 
-        self.expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        self.expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
     def test_get_value_with_feature_string(self):
         """Test get_value with feature ID string."""
@@ -410,7 +422,7 @@ class TestGPRIntegration(unittest.TestCase):
         )
 
         self.gene_expr = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id"
+            df, genome_or_model=self.genome, id_column="gene_id"
         )
 
     def test_build_reaction_expression_basic(self):
@@ -470,7 +482,9 @@ class TestDataExport(unittest.TestCase):
         for i in range(1, 4):
             genome.features.append(MSFeature(f"gene{i}", ""))
 
-        self.expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        self.expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
     def test_get_dataframe_default_format(self):
         """Test get_dataframe returns index format by default."""
@@ -512,7 +526,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         df = pd.DataFrame(columns=["gene_id", "condition1"])
         genome = MSGenome()
 
-        expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
         self.assertEqual(len(expr.features), 0)
         self.assertEqual(len(expr._data), 0)
@@ -524,7 +540,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome = MSGenome()
         genome.features.append(MSFeature("gene1", ""))
 
-        expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
         self.assertEqual(len(expr.features), 1)
         self.assertEqual(len(expr.conditions), 1)
@@ -540,7 +558,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome.features.append(MSFeature("gene1", ""))
         genome.features.append(MSFeature("gene2", ""))
 
-        expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
         cond = expr.conditions.get_by_id("condition1")
         self.assertIsNone(cond.average_value())
@@ -555,7 +575,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome.features.append(MSFeature("gene1", ""))
         genome.features.append(MSFeature("gene2", ""))
 
-        expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
         value1 = expr.get_value("gene1", "condition1")
         value2 = expr.get_value("gene2", "condition1")
@@ -573,7 +595,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome.features.append(MSFeature("gene1", ""))
         genome.features.append(MSFeature("gene2", ""))
 
-        expr = MSExpression.from_dataframe(df, genome=genome, id_column="gene_id")
+        expr = MSExpression.from_dataframe(
+            df, genome_or_model=genome, id_column="gene_id"
+        )
 
         # Should handle duplicates gracefully (last value wins in pandas)
         self.assertIsNotNone(expr.get_value("gene1", "condition1"))
@@ -585,7 +609,9 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome = MSGenome()
 
         with self.assertRaises(KeyError):
-            MSExpression.from_dataframe(df, genome=genome, id_column="nonexistent")
+            MSExpression.from_dataframe(
+                df, genome_or_model=genome, id_column="nonexistent"
+            )
 
     def test_feature_not_in_genome(self):
         """Test behavior when feature not found in genome."""
@@ -597,7 +623,10 @@ class TestEdgeCasesAndErrorHandling(unittest.TestCase):
         genome.features.append(MSFeature("gene1", ""))
 
         expr = MSExpression.from_dataframe(
-            df, genome=genome, create_missing_features=False, id_column="gene_id"
+            df,
+            genome_or_model=genome,
+            create_missing_features=False,
+            id_column="gene_id",
         )
 
         # Only gene1 should be loaded
@@ -616,7 +645,7 @@ class TestTypeAnnotations(unittest.TestCase):
 
         # Check key parameters have annotations
         self.assertIn("df", sig.parameters)
-        self.assertIn("genome", sig.parameters)
+        self.assertIn("genome_or_model", sig.parameters)
         # Check return annotation exists
         self.assertIsNot(sig.return_annotation, inspect.Signature.empty)
 
@@ -656,7 +685,9 @@ class TestComputeGeneScore(unittest.TestCase):
         gpr = parse_gpr("gene1")
         values = {"gene1": 10.0}
 
-        score = compute_gene_score(gpr, values, default=0.0)
+        score = compute_gene_score(
+            gpr, values, default=0.0, datatype="RelativeAbundance"
+        )
         self.assertAlmostEqual(score, 10.0)
 
     def test_compute_gene_score_or_operation(self):
@@ -666,7 +697,9 @@ class TestComputeGeneScore(unittest.TestCase):
         gpr = parse_gpr("gene1 or gene2")
         values = {"gene1": 10.0, "gene2": 20.0}
 
-        score = compute_gene_score(gpr, values, default=0.0)
+        score = compute_gene_score(
+            gpr, values, default=0.0, datatype="RelativeAbundance"
+        )
         self.assertAlmostEqual(score, 30.0)  # Sum
 
     def test_compute_gene_score_and_operation(self):
@@ -676,7 +709,9 @@ class TestComputeGeneScore(unittest.TestCase):
         gpr = parse_gpr("gene1 and gene2")
         values = {"gene1": 10.0, "gene2": 20.0}
 
-        score = compute_gene_score(gpr, values, default=0.0)
+        score = compute_gene_score(
+            gpr, values, default=0.0, datatype="RelativeAbundance"
+        )
         self.assertAlmostEqual(score, 10.0)  # Min
 
     def test_compute_gene_score_missing_gene_uses_default(self):
@@ -686,12 +721,14 @@ class TestComputeGeneScore(unittest.TestCase):
         gpr = parse_gpr("gene1")
         values = {}
 
-        score = compute_gene_score(gpr, values, default=5.0)
+        score = compute_gene_score(
+            gpr, values, default=5.0, datatype="RelativeAbundance"
+        )
         self.assertAlmostEqual(score, 5.0)
 
 
 class TestFitModelFluxToData(unittest.TestCase):
-    """Test fit_model_flux_to_data function."""
+    """Test fit_model_expression_to_data function."""
 
     def setUp(self):
         """Create test models and expression data for testing."""
@@ -751,7 +788,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         # Create MSModelUtil (mock basic functionality)
@@ -759,8 +799,8 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         model_util = MSModelUtil.get(self.model)
 
-        # Call fit_model_flux_to_data
-        solution = expression.fit_model_flux_to_data(
+        # Call fit_model_expression_to_data
+        solution = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
 
@@ -775,7 +815,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -784,7 +827,7 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         # Test with activation <= deactivation
         with self.assertRaises(ValueError) as context:
-            expression.fit_model_flux_to_data(
+            expression.fit_model_expression_to_data(
                 model=model_util,
                 condition="condition1",
                 activation_threshold=0.001,
@@ -800,7 +843,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -809,7 +855,7 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         # Test with non-existent condition
         with self.assertRaises(ValueError) as context:
-            expression.fit_model_flux_to_data(
+            expression.fit_model_expression_to_data(
                 model=model_util, condition="nonexistent_condition"
             )
 
@@ -824,7 +870,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         # Verify it's genome-level
@@ -834,8 +883,8 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         model_util = MSModelUtil.get(self.model)
 
-        # Call fit_model_flux_to_data - should convert to reaction level
-        solution = expression.fit_model_flux_to_data(
+        # Call fit_model_expression_to_data - should convert to reaction level
+        solution = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
 
@@ -876,7 +925,9 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         # Try to fit with mismatched model
         with self.assertRaises(ValueError) as context:
-            rxn_expr.fit_model_flux_to_data(model=model_util_b, condition="condition1")
+            rxn_expr.fit_model_expression_to_data(
+                model=model_util_b, condition="condition1"
+            )
 
         self.assertIn("Models must match", str(context.exception))
 
@@ -891,7 +942,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression_fpkm = MSExpression.from_dataframe(
-            df_fpkm, genome=self.genome, id_column="gene_id", type="FPKM"
+            df_fpkm, genome_or_model=self.genome, id_column="gene_id", type="FPKM"
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -899,7 +950,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Should transform FPKM to RelativeAbundance
-        solution = expression_fpkm.fit_model_flux_to_data(
+        solution = expression_fpkm.fit_model_expression_to_data(
             model=model_util,
             condition="condition1",
             activation_threshold=0.1,  # Lower threshold for transformed data
@@ -922,7 +973,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -930,7 +984,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Use custom thresholds
-        solution = expression.fit_model_flux_to_data(
+        solution = expression.fit_model_expression_to_data(
             model=model_util,
             condition="condition1",
             activation_threshold=0.1,  # gene1 should be activated
@@ -949,7 +1003,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -958,7 +1015,7 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         # Use very high threshold - no reactions should be activated
         with self.assertRaises(ValueError) as context:
-            expression.fit_model_flux_to_data(
+            expression.fit_model_expression_to_data(
                 model=model_util, condition="condition1", activation_threshold=10.0
             )
 
@@ -973,7 +1030,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -981,7 +1041,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Use very low thresholds
-        solution = expression.fit_model_flux_to_data(
+        solution = expression.fit_model_expression_to_data(
             model=model_util,
             condition="condition1",
             activation_threshold=0.00001,
@@ -1000,7 +1060,7 @@ class TestFitModelFluxToData(unittest.TestCase):
 
         expression = MSExpression.from_dataframe(
             df,
-            genome=self.genome,
+            genome_or_model=self.genome,
             id_column="gene_id",
             type="RelativeAbundance",
             create_missing_features=False,
@@ -1011,7 +1071,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         model_util = MSModelUtil.get(self.model)
 
         # Should handle missing data gracefully
-        solution = expression.fit_model_flux_to_data(
+        solution = expression.fit_model_expression_to_data(
             model=model_util, condition="condition1"
         )
 
@@ -1030,7 +1090,10 @@ class TestFitModelFluxToData(unittest.TestCase):
         )
 
         expression = MSExpression.from_dataframe(
-            df, genome=self.genome, id_column="gene_id", type="RelativeAbundance"
+            df,
+            genome_or_model=self.genome,
+            id_column="gene_id",
+            type="RelativeAbundance",
         )
 
         from modelseedpy.core.msmodelutl import MSModelUtil
@@ -1040,7 +1103,7 @@ class TestFitModelFluxToData(unittest.TestCase):
         # Run for multiple conditions
         solutions = {}
         for cond in ["condition1", "condition2", "condition3"]:
-            solutions[cond] = expression.fit_model_flux_to_data(
+            solutions[cond] = expression.fit_model_expression_to_data(
                 model=model_util, condition=cond
             )
 
