@@ -1060,7 +1060,12 @@ class MSExpression:
             rxn_expression = self.build_reaction_expression(model.model)
         else:
             # Task 2.3: Model-level expression - validate model match
-            expr_rxns = set(self.object.model.reactions.list_attr("id"))
+            expr_model = (
+                self.object.model
+                if isinstance(self.object, MSModelUtil)
+                else self.object
+            )
+            expr_rxns = set(expr_model.reactions.list_attr("id"))
             model_rxns = set(model.model.reactions.list_attr("id"))
 
             if expr_rxns != model_rxns:
@@ -1194,6 +1199,9 @@ class MSExpression:
                 f"Optimization completed with objective value: {output['solution'].objective_value}"
             )
 
+        if not analyze_solution_essentiality:
+            return output
+
         # Categorize reactions by flux
         zero_flux_rxns = []
         active_rxns = []
@@ -1218,7 +1226,7 @@ class MSExpression:
                 rxn.upper_bound = 0
 
             # Get baseline growth with constrained model
-            output["baseline_growth"] = model.model.optimize().objective_value
+            baseline_growth = model.model.optimize().objective_value
 
             # Test each active reaction knockout
             essentiality_results = {}
