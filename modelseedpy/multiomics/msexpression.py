@@ -956,7 +956,7 @@ class MSExpression:
         on_coef_override: float = None,
         off_coef_override: float = None,
         analyze_solution_essentiality: bool = False,
-    ) -> Solution:
+    ) -> dict:
         """Fit metabolic model fluxes to expression data using threshold-based constraints.
 
         This function integrates gene or reaction expression data with a metabolic model
@@ -966,7 +966,6 @@ class MSExpression:
 
         The function automatically handles:
         - Conversion from gene-level to reaction-level expression (if needed)
-        - Transformation of expression data types to RelativeAbundance
         - Construction of activation/deactivation dictionaries
         - Integration with ExpressionActivationPkg for constrained optimization
 
@@ -981,19 +980,27 @@ class MSExpression:
         activation_threshold : float, optional
             Minimum relative abundance value for a reaction to be considered "active".
             Reactions with expression above this threshold will be encouraged in the
-            optimization. Default: 0.002 (0.2% relative abundance).
+            optimization. Default: None, which turns activation off.
         deactivation_threshold : float, optional
             Maximum relative abundance value for a reaction to be considered "inactive".
             Reactions with expression below this threshold will be discouraged in the
             optimization. Default: 0.000001 (0.0001% relative abundance).
+        analyze_solution_essentiality : bool, optional
+            If True, also knock out each active reaction in the fitted solution and
+            classify it as essential, reduced or dispensable. Default: False.
 
         Returns
         -------
-        cobra.Solution
-            The optimized FBA solution with expression-based flux constraints. Contains:
-            - objective_value: The optimized objective value
-            - fluxes: pandas Series of reaction fluxes
-            - status: Optimization status ('optimal', 'infeasible', etc.)
+        dict
+            - solution: the cobra.Solution of the constrained optimization
+            - objective: the objective that was optimized
+            - on_on, on_off, off_on, off_off, none_on, none_off: reaction IDs, grouped by
+              expression call (activated, deactivated, neither) and by whether the
+              reaction carries flux in the solution
+            - on_on_reduced, off_on_reduced, none_on_reduced: filled only when
+              analyze_solution_essentiality is True, together with baseline_growth,
+              zero_flux_count, active_count, essential_count, reduced_count and
+              reactions (per-reaction knockout results)
 
         Raises
         ------
@@ -1005,7 +1012,8 @@ class MSExpression:
         ValueError
             If activation_threshold is less than or equal to deactivation_threshold.
         ValueError
-            If no reactions have expression values above the activation threshold.
+            If the (reaction-level) expression type is not RelativeAbundance or
+            NormalizedRatios; convert FPKM, TPM and AbsoluteAbundance data first.
         RuntimeError
             If the optimization fails or produces an infeasible solution.
 
@@ -1060,7 +1068,12 @@ class MSExpression:
             rxn_expression = self.build_reaction_expression(model.model)
         else:
             # Task 2.3: Model-level expression - validate model match
-            expr_rxns = set(self.object.model.reactions.list_attr("id"))
+            expr_model = (
+                self.object.model
+                if isinstance(self.object, MSModelUtil)
+                else self.object
+            )
+            expr_rxns = set(expr_model.reactions.list_attr("id"))
             model_rxns = set(model.model.reactions.list_attr("id"))
 
             if expr_rxns != model_rxns:
@@ -1194,6 +1207,9 @@ class MSExpression:
                 f"Optimization completed with objective value: {output['solution'].objective_value}"
             )
 
+        if not analyze_solution_essentiality:
+            return output
+
         # Categorize reactions by flux
         zero_flux_rxns = []
         active_rxns = []
@@ -1218,7 +1234,7 @@ class MSExpression:
                 rxn.upper_bound = 0
 
             # Get baseline growth with constrained model
-            output["baseline_growth"] = model.model.optimize().objective_value
+            baseline_growth = model.model.optimize().objective_value
 
             # Test each active reaction knockout
             essentiality_results = {}

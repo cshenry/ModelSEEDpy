@@ -18,6 +18,24 @@ jobs:
         uses: actions/setup-python@v3
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Fetch the ModelSEED database (Biochemistry only, pinned)
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse --branch v2.1.0 \
+            https://github.com/ModelSEED/ModelSEEDDatabase.git "$RUNNER_TEMP/ModelSEEDDatabase"
+          git -C "$RUNNER_TEMP/ModelSEEDDatabase" sparse-checkout set Biochemistry
+      - name: Point modelseedpy's config.cfg at it
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import os, re
+          cfg = "modelseedpy/config.cfg"
+          db = os.environ["RUNNER_TEMP"].replace("\\", "/") + "/ModelSEEDDatabase"
+          text, n = re.subn(r"(?m)^path = .*$", "path = " + db, open(cfg).read(), count=1)
+          assert n == 1, "no [biochem] path line in " + cfg
+          open(cfg, "w").write(text)
+          print("biochem path ->", db)
+          EOF
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel build
