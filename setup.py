@@ -20,7 +20,11 @@ setup(
     license=license,
     packages=find_packages(exclude=("docs", "docs.*", "tests", "tests.*")),
     package_data={
-        "modelseedpy": ["config.cfg", "data/*"],
+        # "data/*" does not descend into subfolders. template_core.json is named
+        # rather than globbed: the classifier and the other templates are downloaded
+        # into data/ml and data/templates at first use, and a glob would pack those
+        # copies into any wheel built from a checkout that has them
+        "modelseedpy": ["config.cfg", "data/*", "data/templates/template_core.json"],
     },
     classifiers=[
         "Development Status :: 3 - Alpha",
@@ -37,6 +41,7 @@ setup(
         "cobra >= 0.29.0",
         "pandas >= 1.5.0",
         "scikit-learn == 1.2.0",  # version lock for pickle ML models
+        "numpy < 2",  # scikit-learn 1.2.0's wheels are built against numpy 1.x
         "scipy >= 1.5.4",
         "chemicals >= 1.0.13",
         "chemw >= 0.3.2",

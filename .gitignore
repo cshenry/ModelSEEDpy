@@ -122,3 +122,8 @@ dmypy.json
 # claude-skills runtime artifacts (populated by `claude-skills sync`)
 .claude/commands/
 .claude/skills/
+
+# downloaded at first use by helpers.get_classifier and helpers.get_template
+modelseedpy/data/ml/
+modelseedpy/data/templates/*.json
+!modelseedpy/data/templates/template_core.json
