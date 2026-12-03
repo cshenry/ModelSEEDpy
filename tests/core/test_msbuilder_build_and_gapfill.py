@@ -14,6 +14,7 @@ from modelseedpy.core.msatpcorrection import load_default_medias
 from modelseedpy.core.msbuilder import MSBuilder
 from modelseedpy.core.msgenome import MSGenome, normalize_role
 from modelseedpy.core.msmedia import MSMedia
+from modelseedpy.core.msmodelutl import MSModelUtil
 from modelseedpy.core.mstemplate import MSTemplateBuilder
 from modelseedpy.fbapkg.mspackagemanager import MSPackageManager
 from modelseedpy.helpers import config, get_template
@@ -223,7 +224,10 @@ DATABASE = os.path.join(config.get("biochem", "path"), "Biochemistry")
 def test_build_and_gapfill_end_to_end(template_core, index, pass_template_core):
     """E. coli K-12 without citrate synthase, on the core template: the base model
     cannot grow on glucose; build_and_gapfill runs the real ATP correction and
-    gapfilling and returns a model that grows."""
+    gapfilling and returns a model that grows and passes every ATP test. Which
+    template reactions the gapfilling picks is not fixed here: before #110 it added
+    citrate synthase (rxn00256) with rxn01106, a pair that fails the Glyc.O2 ATP
+    test, and with #110 it adds rxn00250 and rxn00102."""
     genome = mock_genome_ecoli_rast()
     knockout = {
         normalize_role(role.name)
@@ -257,11 +261,17 @@ def test_build_and_gapfill_end_to_end(template_core, index, pass_template_core):
     base = builder.base_model
     assert f"rxn00256_c{index}" not in base.reactions
     assert growth(base) < 1e-6
-    assert "rxn00256_c" in gap_sol
+    assert gap_sol
     for rxn_id, bounds in gap_sol.items():
+        assert rxn_id in template_core.reactions
+        assert f"{rxn_id}{index}" not in base.reactions
         assert model.reactions.get_by_id(f"{rxn_id}{index}").bounds == bounds
     assert f"ATPM_c{index}" in model.reactions
     assert growth(model) > 1
+    for test in tests:
+        tested = model.copy()
+        passed = MSModelUtil(tested).test_single_condition(test, model=tested)
+        assert passed, test["media"].id
     # the default medias passed in were kept (the TSV has its own "empty" media)
     assert set(atp_correction.media_hash) == {m.id for m, _ in load_default_medias()}
     assert len(tests) > 0
