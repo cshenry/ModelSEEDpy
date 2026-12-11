@@ -123,7 +123,10 @@ dmypy.json
 .claude/commands/
 .claude/skills/
 
-# downloaded at first use by helpers.get_classifier and helpers.get_template
+# downloaded at first use by helpers.get_classifier and helpers.get_template;
+# the core and gram templates are tracked
 modelseedpy/data/ml/
 modelseedpy/data/templates/*.json
 !modelseedpy/data/templates/template_core.json
+!modelseedpy/data/templates/template_gram_neg.json
+!modelseedpy/data/templates/template_gram_pos.json

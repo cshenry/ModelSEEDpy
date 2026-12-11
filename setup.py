@@ -20,11 +20,17 @@ setup(
     license=license,
     packages=find_packages(exclude=("docs", "docs.*", "tests", "tests.*")),
     package_data={
-        # "data/*" does not descend into subfolders. template_core.json is named
+        # "data/*" does not descend into subfolders. The tracked templates are named
         # rather than globbed: the classifier and the other templates are downloaded
         # into data/ml and data/templates at first use, and a glob would pack those
         # copies into any wheel built from a checkout that has them
-        "modelseedpy": ["config.cfg", "data/*", "data/templates/template_core.json"],
+        "modelseedpy": [
+            "config.cfg",
+            "data/*",
+            "data/templates/template_core.json",
+            "data/templates/template_gram_neg.json",
+            "data/templates/template_gram_pos.json",
+        ],
     },
     classifiers=[
         "Development Status :: 3 - Alpha",
