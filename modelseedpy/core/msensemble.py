@@ -37,7 +37,9 @@ class MSEnsemble:
 
     def from_annotation(model_or_mdlutl, reaction_probability_hash, sample_count=100):
         # Create genome from probabilities
-        mdl = MSBuilder(genome, template).build_base_model(base_model, "0", False, False)
+        mdl = MSBuilder(genome, template).build_base_model(
+            base_model, "0", False, False
+        )
         mdl.template = self.gs_template
         mdlutl = MSModelUtil.get(mdl)
         ensemble = MSEnsemble(mdlutl)
