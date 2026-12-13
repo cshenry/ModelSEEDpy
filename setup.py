@@ -27,6 +27,9 @@ setup(
         # .npz classifier, for the same reason (legacy pickles download there).
         "modelseedpy": [
             "config.cfg",
+            "biochem/*.html",
+            "core/*.html",
+            "data/categories/*",
             "data/*",
             "data/ml/*.npz",
             "data/templates/template_core.json",
