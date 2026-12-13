@@ -7,12 +7,13 @@ import sys
 import pandas as pd
 import cobra
 from cobra import DictList
+from modelseedpy.core.msgenome import MSGenome
 
 # from builtins import None
 
 logger = logging.getLogger(__name__)
 logger.setLevel(
-    logging.INFO
+    logging.WARNING
 )  # When debugging - set this to INFO then change needed messages below from DEBUG to INFO
 
 # Class structure
@@ -36,24 +37,60 @@ allowable_score_types = [
     "tmscore",
     "rmsd",
     "hmmscore",
+    "score",
 ]
 
 
+def convert_to_search_role(role):
+    role = role.lower()
+    role = re.sub("\s", "", role)
+    role = re.sub("[\d\-]+\.[\d\-]+\.[\d\-]+\.[\d\-]*", "", role)
+    role = re.sub("\#.*$", "", role)
+    role = re.sub("\(ec:*\)", "", role)
+    role = re.sub("[\(\)\[\],-]", "", role)
+    return role
+
+
+def split_role(role):
+    return re.split("\s*;\s+|\s+[\@\/]\s+", role)
+
+
 class AnnotationOntologyEvidence:
-    def __init__(self, scores={}, ref_entity=None, entity_type=None):
+    def __init__(
+        self,
+        parent,
+        event,
+        term,
+        probability=1,
+        scores={},
+        ref_entity=None,
+        entity_type=None,
+    ):
+        self.parent = parent
+        self.event = event
+        self.term = term
+        self.probability = probability
         self.ref_entity = ref_entity
         self.entity_type = entity_type
         self.scores = scores
-        for item in self.scores:
-            if item not in allowable_score_types:
-                logger.warning(item + " not an allowable score type!")
+        # for item in self.scores:
+        # if item not in allowable_score_types:
+        # logger.warning(item + " not an allowable score type!")
 
     def to_data(self):
-        return {
-            "ref_entity": self.ref_entity,
-            "entity_type": self.entity_type,
-            "scores": self.scores,
+        output = {
+            "event": self.event.method,
+            "term": self.term.id,
+            "ontology": self.term.ontology.id,
+            "probability": self.probability,
         }
+        if self.ref_entity:
+            output["ref_entity"] = self.ref_entity
+        if self.entity_type:
+            output["entity_type"] = self.entity_type
+        if self.scores:
+            output["scores"] = self.scores
+        return output
 
 
 class AnnotationOntologyTerm:
@@ -103,11 +140,19 @@ class AnnotationOntologyFeature:
         self.event_terms = {}
         self.term_events = {}
 
-    def add_event_term(self, event, term, scores={}, ref_entity=None, entity_type=None):
+    def add_event_term(
+        self, event, term, scores={}, ref_entity=None, entity_type=None, probability=1
+    ):
         if event.id not in self.event_terms:
             self.event_terms[event.id] = {}
         self.event_terms[event.id][term.id] = AnnotationOntologyEvidence(
-            scores, ref_entity, entity_type
+            self,
+            event,
+            term,
+            probability=probability,
+            scores=scores,
+            ref_entity=ref_entity,
+            entity_type=entity_type,
         )
         if term.id not in self.term_events:
             self.term_events[term.id] = {}
@@ -239,7 +284,10 @@ class AnnotationOntologyEvent:
                         if "reference" in item["evidence"]:
                             ref_entity = item["evidence"]["reference"][1]
                             entity_type = item["evidence"]["reference"][0]
-                    feature.add_event_term(self, term, scores, ref_entity, entity_type)
+                    probability = 1 / len(data["ontology_terms"][feature_id])
+                    feature.add_event_term(
+                        self, term, scores, ref_entity, entity_type, probability
+                    )
                     if "modelseed_ids" in item:
                         term.add_msrxns(item["modelseed_ids"])
         return self
@@ -274,6 +322,89 @@ class AnnotationOntology:
                 self.events += [AnnotationOntologyEvent.from_data(event, self)]
         return self
 
+    @staticmethod
+    def from_prd_input(
+        genome_id,
+        annotations,
+        data_dir,
+        translator,
+        method="PRD",
+        method_version="1.0",
+        timestamp=None,
+    ):
+        """Build an AnnotationOntology from a probabilistic-annotation input dict.
+
+        Mirrors ``from_kbase_data`` for the upstream-translated path: this
+        factory is the equivalent entry point for inputs whose ontology
+        terms have NOT yet been translated to ModelSEED reaction IDs.
+        The supplied ``translator`` callable performs that lookup so the
+        factory itself stays decoupled from any specific translation
+        backend (KBUtilLib, a fake for tests, etc.).
+
+        Parameters
+        ----------
+        genome_id:
+            Identifier for the genome whose annotations are being loaded.
+            Stored on the returned object as ``genome_ref``.
+        annotations:
+            Mapping ``{gene_id: {ontology_type: [{term, score}, ...]}}``.
+            ``ontology_type`` examples: "SSO", "EC", "KO". ``score`` should
+            be in [0.0, 1.0] (evidence/probability). A gene may carry
+            multiple terms across multiple ontology types.
+        data_dir:
+            Path to ModelSEED ontology data directory (same value the
+            existing ``__init__`` and ``get_term_name`` expect; used by
+            downstream consumers, not by this factory).
+        translator:
+            Callable ``(namespaced_term: str) -> list[str]`` returning
+            MSRXN ids for a given namespaced term (e.g. ``"KO:K00001"``).
+            ``KBUtilLib.KBAnnotationUtils.translate_term_to_modelseed`` is
+            the canonical implementation. Return an empty list when no
+            reactions are known for the term; the term is still recorded
+            (matches the "retain unmapped" requirement) with an empty
+            ``msrxns`` set.
+        method, method_version, timestamp:
+            Provenance fields applied to the synthesized
+            :class:`AnnotationOntologyEvent` records (one event per
+            ontology type).
+        """
+        self = AnnotationOntology(genome_id, data_dir)
+        # One synthesized event per ontology type, so downstream
+        # priority-list logic can target individual ontologies.
+        events_by_ontology = {}
+        for gene_id, ont_dict in annotations.items():
+            feature = self.add_feature(gene_id)
+            self.feature_types[gene_id] = "gene"
+            for ontology_type, term_list in ont_dict.items():
+                if ontology_type not in events_by_ontology:
+                    event = AnnotationOntologyEvent(
+                        self,
+                        event_id=method + ":" + ontology_type,
+                        ontology_id=ontology_type,
+                        method=method,
+                        method_version=method_version,
+                        timestamp=timestamp,
+                    )
+                    self.events += [event]
+                    events_by_ontology[ontology_type] = event
+                event = events_by_ontology[ontology_type]
+                event.add_feature(feature)
+                for term_entry in term_list:
+                    term_id = term_entry["term"]
+                    score = float(term_entry.get("score", 1.0))
+                    term = self.add_term(term_id, event.ontology)
+                    feature.add_event_term(
+                        event,
+                        term,
+                        scores={"probability": score},
+                        probability=score,
+                    )
+                    namespaced = ontology_type + ":" + term_id
+                    msrxn_ids = translator(namespaced)
+                    if msrxn_ids:
+                        term.add_msrxns(msrxn_ids)
+        return self
+
     def __init__(self, genome_ref, data_dir):
         self.genome_ref = genome_ref
         self.events = DictList()
@@ -285,6 +416,7 @@ class AnnotationOntology:
         self.noncodings = {}
         self.feature_types = {}
         self.term_names = {}
+        self.info = None
 
     def get_term_name(self, term):
         if term.ontology.id not in self.term_names:
@@ -316,20 +448,21 @@ class AnnotationOntology:
         prioritized_event_list=None,
         ontologies=None,
         merge_all=False,
-        cds_features=False,
+        feature_type=None,
         translate_to_rast=True,
     ):
         output = {}
         feature_hash = self.genes
-        if len(self.genes) == 0 or (cds_features and len(self.cdss) == 0):
+        if len(self.genes) == 0 or (feature_type == "cds" and len(self.cdss) > 0):
             feature_hash = self.cdss
         for feature_id in feature_hash:
-            feature = feature_hash[feature_id]
-            if feature not in output:
-                output[feature] = {}
-            output[feature] = feature.get_associated_terms(
-                prioritized_event_list, ontologies, merge_all, translate_to_rast
-            )
+            if not feature_type or feature_type == self.feature_types[feature_id]:
+                feature = feature_hash[feature_id]
+                if feature not in output:
+                    output[feature] = {}
+                output[feature] = feature.get_associated_terms(
+                    prioritized_event_list, ontologies, merge_all, translate_to_rast
+                )
         return output
 
     def get_reaction_gene_hash(
@@ -338,21 +471,36 @@ class AnnotationOntology:
         ontologies=None,
         merge_all=False,
         cds_features=False,
+        feature_type=None,
     ):
         output = {}
         feature_hash = self.genes
         if len(self.genes) == 0 or (cds_features and len(self.cdss) == 0):
             feature_hash = self.cdss
         for feature_id in feature_hash:
-            reactions = feature_hash[feature_id].get_associated_reactions(
-                prioritized_event_list, ontologies, merge_all
-            )
-            for rxn_id in reactions:
-                if rxn_id not in output:
-                    output[rxn_id] = {}
-                if feature_id not in output[rxn_id]:
-                    output[rxn_id][feature_id] = []
-                output[rxn_id][feature_id].append(reactions[rxn_id])
+            if not feature_type or feature_type == self.feature_types[feature_id]:
+                reactions = feature_hash[feature_id].get_associated_reactions(
+                    prioritized_event_list, ontologies, merge_all
+                )
+                for rxn_id in reactions:
+                    if rxn_id not in output:
+                        output[rxn_id] = {}
+                    if feature_id not in output[rxn_id]:
+                        output[rxn_id][feature_id] = {"probability": 0, "evidence": []}
+                    for item in reactions[rxn_id]:
+                        output[rxn_id][feature_id]["evidence"].append(item)
+        for rxn_id in output:
+            total_prob = 0
+            for feature_id in output[rxn_id]:
+                sub_total_prob = 0
+                for evidence in output[rxn_id][feature_id]["evidence"]:
+                    sub_total_prob += evidence["probability"]
+                output[rxn_id][feature_id]["probability"] = sub_total_prob
+                total_prob += sub_total_prob
+            for feature_id in output[rxn_id]:
+                output[rxn_id][feature_id]["probability"] = (
+                    output[rxn_id][feature_id]["probability"] / total_prob
+                )
         return output
 
     def add_term(self, term_or_id, ontology=None):
@@ -403,3 +551,95 @@ class AnnotationOntology:
         if feature_or_id.id not in feature_hash:
             feature_hash[feature_or_id.id] = feature_or_id
         return feature_hash[feature_or_id.id]
+
+    def get_msgenome(
+        self,
+        prioritized_event_list=None,
+        ontologies=None,
+        merge_all=False,
+        feature_type=None,
+        translate_to_rast=True,
+    ):
+        newgenome = MSGenome.from_annotation_ontology(
+            self,
+            prioritized_event_list,
+            ontologies,
+            merge_all,
+            feature_type,
+            translate_to_rast,
+        )
+        newgenome.annoont = self
+        return newgenome
+
+    def get_events_from_priority_list(self, priority_list):
+        event_list = []
+        for item in priority_list:
+            selected_merge = None
+            for event in self.events:
+                if item == "all":
+                    if event.id not in event_list:
+                        event_list.append(event.id)
+                elif item == "RAST":
+                    if (
+                        len(event.method) > 4
+                        and event.method[0:4] == "RAST"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "Prokka":
+                    if (
+                        len(event.method) > 6
+                        and event.method[0:6] == "Prokka"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "DRAM":
+                    if (
+                        len(event.method) > 4
+                        and event.method[0:4] == "DRAM"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "GLM4EC":
+                    if (
+                        len(event.method) > 6
+                        and event.method[0:6] == "GLM4EC"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "PDB":
+                    if (
+                        event.method == "KBAnnotationApps.PDBAnnotation"
+                        and event.ontology.id == "EC"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "SNEKMER":
+                    if (
+                        len(event.method) > 7
+                        and event.method[0:7] == "Snekmer"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "Import":
+                    if (
+                        len(event.method) > 6
+                        and event.method[0:6] == "Import"
+                        and event.id not in event_list
+                    ):
+                        event_list.append(event.id)
+                elif item == "Merge":
+                    if (
+                        len(event.method) > 5
+                        and event.method[0:5] == "Merge"
+                        and event.id not in event_list
+                    ):
+                        selected_merge = event.id
+                elif (
+                    item.lower() in event.description.lower()
+                    or item.lower() in event.id.lower()
+                ):
+                    event_list.append(event.id)
+            if selected_merge:
+                event_list.append(selected_merge)
+        return event_list

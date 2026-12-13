@@ -61,6 +61,31 @@ ALIAS_MODELS = {
 }
 
 
+def convert_to_searchname(name):
+    OriginalName = name
+    ending = ""
+    if name[-1] == "-":
+        ending = "-"
+    name = name.lower()
+    name.replace(" ", "")
+    name.replace(",", "")
+    name.replace("-", "")
+    name.replace("_", "")
+    name.replace("(", "")
+    name.replace(")", "")
+    name.replace("}", "")
+    name.replace("{", "")
+    name.replace("[", "")
+    name.replace("]", "")
+    name.replace(":", "")
+    name.replace("�", "")
+    name.replace("'", "")
+    name.replace("_", "")
+    name += ending
+    name.replace("icacid", "ate")
+    return name
+
+
 def get_low(ids):
     low = None
     ret = None
@@ -359,6 +384,9 @@ def _load_reactions(
                             o.get("source"),
                             pathways=o.get("pathways"),
                         )
+                        if "linked_reaction" in o and o.get("linked_reaction"):
+                            ids = o.get("linked_reaction").split(";")
+                            rxn.annotation["modelseed"] = ids[0]
                         rxn.add_metabolites(reaction_metabolites)
                         if rxn.id in aliases:
                             rxn.annotation.update(aliases[rxn.id])
@@ -544,11 +572,10 @@ class ModelSEEDBiochem:
     default_biochemistry = None
 
     @staticmethod
-    def get(create_if_missing=True):
+    def get(create_if_missing=True, path=config.get("biochem", "path")):
         if not ModelSEEDBiochem.default_biochemistry:
-            ModelSEEDBiochem.default_biochemistry = from_local(
-                config.get("biochem", "path")
-            )
+            print("loading biochemistry database from", path)
+            ModelSEEDBiochem.default_biochemistry = from_local(path)
         return ModelSEEDBiochem.default_biochemistry
 
     def __init__(
@@ -924,7 +951,6 @@ def from_local(database_path: str):
     database = ModelSEEDDatabase(
         metabolites.values(), reactions.values(), metabolite_tokens.values()
     )
-
     return database
 
 

@@ -40,6 +40,7 @@ from modelseedpy.core import (
     MSGrowthPhenotypes,
     MSGrowthPhenotype,
     MSModelUtil,
+    MSMinimalMedia,
     FBAHelper,
     MSEditorAPI,
     MSATPCorrection,
@@ -47,6 +48,7 @@ from modelseedpy.core import (
     MSEquation,
     MSModelReport,
     AnnotationOntology,
+    MSTemplateBuilder,
 )
 from modelseedpy.core.exceptions import *
 
@@ -74,6 +76,8 @@ from modelseedpy.fbapkg import (
     ObjectivePkg,
     ChangeOptPkg,
     ElementUptakePkg,
+    ReactionActivationPkg,
+    ExpressionActivationPkg,
 )
 
 from modelseedpy.multiomics import MSExpression

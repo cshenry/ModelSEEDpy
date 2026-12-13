@@ -18,9 +18,21 @@ setup(
     author_email="chenry@anl.gov",
     url="https://github.com/ModelSEED/ModelSEEDpy",
     license=license,
-    packages=find_packages(exclude=("docs")),
+    packages=find_packages(exclude=("docs", "docs.*", "tests", "tests.*")),
     package_data={
-        "modelseedpy": ["config.cfg", "data/*", "data/templates/*", "data/ml/*"],
+        # "data/*" does not descend into subfolders. The tracked templates are named
+        # rather than globbed: the other templates are downloaded into
+        # data/templates at first use, and a glob would pack those copies into any
+        # wheel built from a checkout that has them. data/ml ships only the tracked
+        # .npz classifier, for the same reason (legacy pickles download there).
+        "modelseedpy": [
+            "config.cfg",
+            "data/*",
+            "data/ml/*.npz",
+            "data/templates/template_core.json",
+            "data/templates/template_gram_neg.json",
+            "data/templates/template_gram_pos.json",
+        ],
     },
     classifiers=[
         "Development Status :: 3 - Alpha",
@@ -44,6 +56,7 @@ setup(
         "chemicals >= 1.0.13",
         "chemw >= 0.3.2",
         "matplotlib >= 3.0.0",
+        "deepdiff",
         "Jinja2 >= 3.1.4",
         "sympy >=1.12.0",
     ],
