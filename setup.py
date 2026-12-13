@@ -26,6 +26,8 @@ setup(
         # copies into any wheel built from a checkout that has them
         "modelseedpy": [
             "config.cfg",
+            "core/*.html",
+            "data/categories/*",
             "data/*",
             "data/templates/template_core.json",
             "data/templates/template_gram_neg.json",
