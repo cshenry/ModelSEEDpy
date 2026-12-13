@@ -26,6 +26,7 @@ setup(
         # copies into any wheel built from a checkout that has them
         "modelseedpy": [
             "config.cfg",
+            "biochem/*.html",
             "core/*.html",
             "data/categories/*",
             "data/*",
