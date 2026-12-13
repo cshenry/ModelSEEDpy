@@ -71,20 +71,18 @@ class RPCClient:
         if ret.status_code == 500:
             if ret.headers.get("content-type") == "application/json":
                 err = ret.json()
-                if "error" in err:
-                    error_body = err["error"]
-                    # JSON-RPC servers should return an object here, but
-                    # tutorial.theseed.org and some other backends
-                    # occasionally return a plain string or a list under
-                    # load. `ServerError(**error_body)` explodes with
-                    # `TypeError: argument after ** must be a mapping,
-                    # not str`, masking the real upstream failure. Coerce
-                    # non-dict shapes into the same ServerError we'd
-                    # produce for a non-JSON 500.
-                    if isinstance(error_body, dict):
-                        raise ServerError(**error_body)
-                    else:
-                        raise ServerError("Unknown", 0, str(error_body))
+                error = err.get("error") if isinstance(err, dict) else None
+                if isinstance(error, dict):
+                    raise ServerError(
+                        error.get("name", "Unknown"),
+                        error.get("code", 0),
+                        error.get("message"),
+                        error.get("data"),
+                        error.get("error"),
+                    )
+                elif error is not None:
+                    # a string or list error body (fork, cshenry/ModelSEEDpy): report it
+                    raise ServerError("Unknown", 0, str(error))
                 else:
                     raise ServerError("Unknown", 0, ret.text)
             else:
