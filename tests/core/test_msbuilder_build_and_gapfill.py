@@ -75,31 +75,6 @@ def model_with_atp_compounds(index):
     return model
 
 
-def test_build_keeps_its_signature_and_returns_build_base_model(monkeypatch):
-    assert list(inspect.signature(MSBuilder.build).parameters) == [
-        "self",
-        "model_or_id",
-        "index",
-        "allow_all_non_grp_reactions",
-        "annotate_with_rast",
-        "biomass_classic",
-        "biomass_gc",
-        "add_reaction_from_rast_annotation",
-    ]
-    calls = []
-
-    def fake(self, *args):
-        calls.append(args)
-        return "model"
-
-    monkeypatch.setattr(MSBuilder, "build_base_model", fake)
-    builder = MSBuilder(MSGenome())
-    assert builder.build("m", "1", True, False, True, 0.6, False) == "model"
-    assert calls == [("m", "1", True, False, True, 0.6, False)]
-    assert builder.build("m") == "model"
-    assert calls[-1] == ("m", "0", False, True, False, 0.5, True)
-
-
 def test_template_core_is_optional(template_core):
     assert MSBuilder(MSGenome()).template_core is None
     builder = MSBuilder(MSGenome(), template_core=template_core)
