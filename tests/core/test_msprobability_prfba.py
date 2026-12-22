@@ -299,3 +299,96 @@ def test_min_growth_none_keeps_the_unchecked_behaviour(base_model):
     assert sol.status == "optimal"
     assert abs(sol.objective_value) < 1e-9
     assert all(abs(v) < 1e-9 for v in sol.fluxes)
+
+
+# ---------------------------------------------------------------- the energy check
+LOGGER = "modelseedpy.core.msprobability"
+MSIDS = {
+    "atp_c0": "cpd00002_c0",
+    "h2o_c0": "cpd00001_c0",
+    "adp_c0": "cpd00008_c0",
+    "pi_c0": "cpd00009_c0",
+    "h_c0": "cpd00067_c0",
+}
+
+
+@pytest.fixture(scope="module")
+def seed_model():
+    """The same model with the ATP-hydrolysis metabolites under their ModelSEED ids,
+    which is what the energy check looks for."""
+    model = _build()
+    for bigg, msid in MSIDS.items():
+        model.metabolites.get_by_id(bigg).id = msid
+    model.repair()
+    return model
+
+
+def _with_cycle(model):
+    """ADP + Pi + H+ -> ATP + H2O, free: ATP from nothing."""
+    model = model.copy()
+    rxn = cobra.Reaction("rxn99999_c0", lower_bound=0, upper_bound=1000)
+    model.add_reactions([rxn])
+    rxn.add_metabolites(
+        {
+            model.metabolites.get_by_id(MSIDS[m]): c
+            for m, c in {
+                "adp_c0": -1,
+                "pi_c0": -1,
+                "h_c0": -1,
+                "atp_c0": 1,
+                "h2o_c0": 1,
+            }.items()
+        }
+    )
+    rxn.notes["probability"] = "1.0"
+    return model
+
+
+def test_energy_check_passes_a_clean_model(seed_model, caplog):
+    # the ATPM floor of e_coli_core must not make the sealed test infeasible
+    assert seed_model.reactions.ATPM_c0.lower_bound > 0
+    with caplog.at_level("WARNING", logger=LOGGER):
+        sol = MSProbability.prFBA(seed_model.copy())
+    assert sol.energy_check["pass"] is True
+    assert sol.energy_check["n_atp_tests"] == 1
+    assert abs(sol.energy_check["atp_from_nothing"]) < 1e-6
+    assert not [r for r in caplog.records if r.name == LOGGER]
+
+
+def test_energy_check_warns_by_default(seed_model, caplog):
+    with caplog.at_level("WARNING", logger=LOGGER):
+        sol = MSProbability.prFBA(_with_cycle(seed_model))
+    assert sol.status == "optimal"
+    assert sol.energy_check["pass"] is False
+    assert sol.energy_check["atp_from_nothing"] > 1
+    assert "energy-generating cycle" in caplog.text
+
+
+def test_energy_check_raise_leaves_the_model_unchanged(seed_model):
+    model = _with_cycle(seed_model)
+    before = str(model.objective.expression), dict(model.medium), len(model.constraints)
+    with pytest.raises(ValueError, match="energy-generating cycle"):
+        MSProbability.prFBA(model, energy_check="raise")
+    after = str(model.objective.expression), dict(model.medium), len(model.constraints)
+    assert before == after
+
+
+def test_energy_check_does_not_change_the_fluxes(seed_model):
+    for base in (seed_model, _with_cycle(seed_model)):
+        checked = MSProbability.prFBA(base.copy())
+        unchecked = MSProbability.prFBA(base.copy(), energy_check=None)
+        assert unchecked.energy_check is None
+        assert (checked.fluxes == unchecked.fluxes).all()
+
+
+def test_energy_check_reports_a_model_it_cannot_test(base_model, caplog):
+    """BiGG metabolite ids: no ATP hydrolysis site, so untested, not passed."""
+    with caplog.at_level("WARNING", logger=LOGGER):
+        sol = MSProbability.prFBA(base_model.copy(), energy_check="raise")
+    assert sol.energy_check["pass"] is False
+    assert "was not tested" in caplog.text
+
+
+def test_energy_check_rejects_an_unknown_mode(model):
+    with pytest.raises(ValueError, match="energy_check"):
+        MSProbability.prFBA(model, energy_check="yes")

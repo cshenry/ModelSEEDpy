@@ -4,11 +4,16 @@
 # that this module imports without them
 from cobra.io import write_sbml_model, read_sbml_model
 from collections import Counter
+from contextlib import redirect_stdout
+from io import StringIO
 from optlang import Objective
 from json import load, dump
 from os import path, mkdir
 from cobra import Model
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 
 def add_biomass_objective(megaModel, captured_rxnIDs=None):
@@ -37,6 +42,52 @@ def add_biomass_objective(megaModel, captured_rxnIDs=None):
     )
     megaModel.solver.update()
     return megaModel
+
+
+ENERGY_CHECK_MODES = ("warn", "raise", None)
+
+
+def _energy_check(model, biomass_id, mode, tol=1e-6):
+    """energy_from_nothing on a copy of the model, reported as `mode` says.
+
+    The copy matters: an LP solved on the model itself leaves its basis behind, and the
+    next solve can then return a different one of several equal optima. On a copy, the
+    fluxes prFBA returns are the same with the check as without it."""
+    from modelseedpy.core.msenergyaudit import energy_from_nothing
+
+    if biomass_id is None:
+        in_objective = [r.id for r in model.reactions if r.objective_coefficient]
+        biomass_id = in_objective[0] if len(in_objective) == 1 else "bio1"
+    # Gurobi prints the LP read that Model.copy performs; prFBA prints only with printLP
+    with redirect_stdout(StringIO()):
+        tested = model.copy()
+    report = energy_from_nothing(tested, biomass=biomass_id, electrons=False, tol=tol)
+    atp, growth = report["atp_from_nothing"], report.get("growth_from_nothing")
+    made = []
+    if atp is not None and atp > tol:
+        made.append(f"{atp:g} mmol ATP/gDW/h {report['atp_by_compartment']}")
+    if growth is not None and growth > tol:
+        made.append(f"a {biomass_id} flux of {growth:g}")
+    report["pass"] = not made and atp is not None and report["n_atp_tests"] > 0
+    if made:
+        message = (
+            f"{model.id} has an energy-generating cycle: with every uptake closed it makes "
+            f"{' and '.join(made)}, so its growth and fluxes are not reliable. "
+            f"modelseedpy.core.msenergyaudit.find_energy_cycle names the reactions."
+        )
+        if mode == "raise":
+            raise ValueError(message)
+        logger.warning(message)
+    elif not report["pass"]:
+        reason = (
+            "no compartment has the metabolites of ATP hydrolysis (ModelSEED compound ids)"
+            if report["n_atp_tests"] == 0
+            else "the test LP had no optimal solution"
+        )
+        logger.warning(
+            f"{model.id} was not tested for energy-generating cycles: {reason}."
+        )
+    return report
 
 
 class MSProbability:
@@ -204,6 +255,7 @@ class MSProbability:
         missing_probability=None,
         biomass_id=None,
         min_growth=1e-6,
+        energy_check="warn",
     ):
         """Probabilistic FBA: hold the objective at 95% of its maximum, then minimize
 
@@ -255,11 +307,27 @@ class MSProbability:
             all-zero flux vector with status "optimal"; an infeasible model would instead
             reach the solver as a NaN bound. Both raise ValueError. By then the medium and
             the carbon-uptake package are already on the model. None disables the check.
+        energy_check : "warn", "raise" or None
+            Before the simulation, test whether the model makes ATP or grows with every
+            uptake closed (msenergyaudit.energy_from_nothing). Such an energy-generating
+            cycle feeds the 95% floor for free, and the objective above does not remove
+            it. "warn" (default) logs it, "raise" raises ValueError before the model is
+            changed, None skips the test. A model that cannot be tested (no ModelSEED
+            compound ids) is logged in both modes and does not raise. It runs on a copy, so the returned fluxes do
+            not depend on it. A merged community is tested in every member's cytosol.
+            Cycles that make nothing (thermodynamically infeasible internal loops) need
+            no test here: every "rxn" flux costs at least min_prob, so with min_prob > 0
+            the minimization leaves them at zero.
 
         Returns
         -------
-        cobra.Solution of the weighted minimization.
+        cobra.Solution of the weighted minimization. Its ``energy_check`` attribute is the
+        report of the test ("pass": True or False), or None when it was skipped.
         """
+        if energy_check not in ENERGY_CHECK_MODES:
+            raise ValueError(
+                f"energy_check must be one of {ENERGY_CHECK_MODES}, not {energy_check!r}"
+            )
         from modelseedpy.core.msmodelutl import MSModelUtil
         from modelseedpy.fbapkg.elementuptakepkg import ElementUptakePkg
         from optlang.symbolics import Zero
@@ -295,6 +363,12 @@ class MSProbability:
                 f"notes['probability'] (first: {missing[:5]}). Annotate them, or pass "
                 f"missing_probability (e.g. 0.0 for reactions without genetic evidence)."
             )
+        # before the medium, the carbon cap and the community rows go on
+        energy_report = (
+            _energy_check(mdlUtil.model, biomass_id, energy_check)
+            if energy_check is not None
+            else None
+        )
         if biomass_id is not None:
             mdlUtil.model.objective = biomass_id
         # environment=None keeps the model's own exchange bounds, as MSModelUtil(environment=None) does
@@ -358,7 +432,9 @@ class MSProbability:
                 out.write(str(mdlUtil.model.solver))
 
         # simulate the probabilistic model with the respective probabilities
-        return mdlUtil.model.optimize()
+        solution = mdlUtil.model.optimize()
+        solution.energy_check = energy_report
+        return solution
 
     @staticmethod
     def iterative_simulation(time_iterative_data):
