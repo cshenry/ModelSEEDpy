@@ -756,23 +756,64 @@ class GapfillingPkg(BaseFBAPkg):
         )
         return candidates
 
-    def run_test_conditions(self, condition_list, solution=None, max_iterations=10):
-        if solution == None:
+    def run_test_conditions(
+        self, condition_list, solution=None, max_iterations=10, _protected=None
+    ):
+        """Tests the gapfilling solution and, where a test fails, blocks a direction and
+        solves again
+
+        If the new problem has no solution, the blocked directions were needed for growth:
+        they are reopened, kept from being blocked again, and another member of the loop is
+        blocked instead. (The solver's leftover values used to be returned as the solution
+        in that case, and the integrated model did not grow.) When no other choice is left,
+        the tests are read by what they mean:
+          - ATP on the empty medium is impossible: returns None, a failed gapfill;
+          - the limits on real media are heuristics (a multiple of the draft model's own ATP
+            yield), and a step the cell needs may exceed one: the solution is kept.
+        self.resolve_log records what happened: retries, protected directions, the limits
+        exceeded, and the outcome.
+
+        Parameters
+        ----------
+        condition_list : list<dict>
+            Test conditions with media, objective, is_max_threshold and threshold.
+        solution : dict, optional
+            The solution to test; default is the current one.
+        max_iterations : int, optional
+            How many times to block and solve again.
+        _protected : set, optional
+            Used by the recursion: (reaction id, direction) that may not be blocked.
+
+        Returns
+        -------
+        dict or None
+            The accepted solution, or None when no solution passes
+        """
+        protected = _protected if _protected is not None else set()
+        if solution is None:
             solution = self.compute_gapfilled_solution()
-        reaction_list = []
-        for rxnid in solution["reversed"]:
-            reaction_list.append(
-                [self.model.reactions.get_by_id(rxnid), solution["reversed"][rxnid]]
-            )
-        for rxnid in solution["new"]:
-            reaction_list.append(
-                [self.model.reactions.get_by_id(rxnid), solution["new"][rxnid]]
-            )
-        reaction_list = self.expansion_test_candidates(reaction_list, condition_list)
-        filtered_list = []
+        if _protected is None:
+            self.resolve_log = {
+                "retries": 0,
+                "protected": [],
+                "soft_exceeded": [],
+                "outcome": "passed",
+            }
+        # the tests below discard the solution's fluxes
+        fluxes = self.modelutl.compute_flux_values_from_variables()
+        reaction_list = [
+            [self.model.reactions.get_by_id(rxnid), direction]
+            for kind in ("reversed", "new")
+            for rxnid, direction in solution[kind].items()
+        ]
+        reaction_list = [
+            item
+            for item in self.expansion_test_candidates(reaction_list, condition_list)
+            if (item[0].id, item[1]) not in protected
+        ]
         with self.model:
             # Setting all gapfilled reactions not in the solution to zero
-            self.knockout_gf_reactions_outside_solution(solution)
+            self.knockout_gf_reactions_outside_solution(solution, fluxes)
             self.reset_objective_minimum(0, False)
             for condition in condition_list:
                 condition["change"] = True
@@ -781,31 +822,81 @@ class GapfillingPkg(BaseFBAPkg):
             )
             for condition in condition_list:
                 condition["change"] = False
+        self.resolve_log["protected"] = sorted("".join(item) for item in protected)
         if filtered_list is None:
-            # reaction_expansion_test's sentinel: a test fails even with every
-            # candidate reaction blocked, so no filtering can make it pass
+            return self._keep_or_fail(solution, fluxes, condition_list, "")
+        if len(filtered_list) == 0:
+            return solution
+        if max_iterations <= 0:
+            return self._keep_or_fail(
+                solution, fluxes, condition_list, " (retry limit)"
+            )
+        logger.warning("Gapfilling test failed " + str(11 - max_iterations))
+        # Forcing filtered reactions to zero
+        saved = []
+        for item in filtered_list:
+            rxn = self.model.reactions.get_by_id(item[0].id)
+            saved.append((rxn, item[1], rxn.bounds))
+            if item[1] == ">":
+                rxn.upper_bound = 0
+            else:
+                rxn.lower_bound = 0
+        # Restoring lower bound on biomass constraint
+        self.reset_objective_minimum(self.parameters["minimum_obj"])
+        # Reoptimizing
+        self.model.optimize()
+        if self.model.solver.status != "optimal":
+            self.resolve_log["retries"] += 1
+            for rxn, direction, bounds in reversed(saved):
+                rxn.bounds = bounds
+                protected.add((rxn.id, direction))
+            # the same solution again, so that its fluxes are current
+            self.model.optimize()
+            if self.model.solver.status != "optimal":
+                return None
+        return self.run_test_conditions(
+            condition_list, None, max_iterations - 1, protected
+        )
+
+    def _keep_or_fail(self, solution, fluxes, condition_list, why):
+        """run_test_conditions with no choice left: the solution if it only exceeds limits
+        on real media, None if it makes ATP on the empty medium (or if no condition tests
+        that)"""
+        if not any(
+            getattr(condition.get("media"), "id", None) == "empty"
+            for condition in condition_list
+        ):
+            self.resolve_log["outcome"] = "failed: no test of the empty medium"
             logger.warning(
                 "Gapfilling test conditions cannot be met by any filtering of the solution"
             )
             return None
-        if len(filtered_list) > 0:
-            if max_iterations > 0:
-                logger.warning("Gapfilling test failed " + str(11 - max_iterations))
-                # Forcing filtered reactions to zero
-                for item in filtered_list:
-                    if item[1] == ">":
-                        self.model.reactions.get_by_id(item[0].id).upper_bound = 0
-                    else:
-                        self.model.reactions.get_by_id(item[0].id).lower_bound = 0
-                # Restoring lower bound on biomass constraint
-                self.reset_objective_minimum(self.parameters["minimum_obj"])
-                # Reoptimizing
-                self.model.optimize()
-                return self.run_test_conditions(
-                    condition_list, None, max_iterations - 1
-                )
-            return None
-        return solution
+        exceeded = []
+        with self.model:
+            self.knockout_gf_reactions_outside_solution(solution, fluxes)
+            self.reset_objective_minimum(0, False)
+            for condition in condition_list:
+                self.modelutl.apply_test_condition(dict(condition, change=True))
+                value = self.model.slim_optimize()
+                if (
+                    condition["is_max_threshold"]
+                    and value == value
+                    and value >= condition["threshold"]
+                ):
+                    exceeded.append(
+                        [
+                            condition["media"].id,
+                            round(float(value), 6),
+                            condition["threshold"],
+                        ]
+                    )
+        self.resolve_log["soft_exceeded"] = exceeded
+        if not any(item[0] == "empty" for item in exceeded):
+            self.resolve_log["outcome"] = "kept, soft cap exceeded" + why
+            logger.warning(f"Gapfilling solution kept; ATP limits exceeded: {exceeded}")
+            return solution
+        self.resolve_log["outcome"] = "failed: makes ATP on the empty medium"
+        return None
 
     def test_gapfill_database(self, active_reactions=[]):
         self.reset_objective_minimum(0, False)
