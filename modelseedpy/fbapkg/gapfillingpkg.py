@@ -881,7 +881,7 @@ class GapfillingPkg(BaseFBAPkg):
                 if (
                     condition["is_max_threshold"]
                     and value == value
-                    and value >= condition["threshold"]
+                    and value >= condition["threshold"] + self.modelutl.test_tolerance
                 ):
                     exceeded.append(
                         [
