@@ -276,6 +276,8 @@ core_rxns = {
 
 
 class MSModelUtil:
+    # a maximum-threshold test fails only when its value passes the threshold by this much
+    test_tolerance = 1e-6
     mdlutls = {}
 
     @staticmethod
@@ -1835,7 +1837,13 @@ class MSModelUtil:
                 + "testing leads to infeasible problem. LP file printed to debug!"
             )
             return False
-        if value >= condition["threshold"] and condition["is_max_threshold"]:
+        # a limit is a multiple of the draft's own ATP, so a model can sit exactly on it
+        # (1.0 against 1.0); without a tolerance, rounding error then fails one harmless
+        # candidate after another
+        if (
+            condition["is_max_threshold"]
+            and value >= condition["threshold"] + self.test_tolerance
+        ):
             logger.debug(
                 "Failed high:"
                 + condition["media"].id
