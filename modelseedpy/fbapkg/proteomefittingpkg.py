@@ -7,7 +7,8 @@ import math
 from optlang.symbolics import Zero, add
 from modelseedpy.fbapkg.basefbapkg import BaseFBAPkg
 from modelseedpy.core.fbahelper import FBAHelper
-from modelseedpy.multiomics.msexpression import MSExpression, GENOME, MODEL, COLUMN_NORM
+from modelseedpy.core.msgenome import MSGenome
+from modelseedpy.multiomics.msexpression import COLUMN_NORM
 
 # Options for default behavior
 LOWEST = 10
@@ -45,26 +46,29 @@ class ProteomeFittingPkg(BaseFBAPkg):
         )
         objvars = []
         # Converting genome proteome to reaction proteome if necessary
-        if self.parameters["proteome"].type == GENOME:
+        default = self.parameters["default_expression"]
+        if isinstance(self.parameters["proteome"].object, MSGenome):
             self.parameters["proteome"] = self.parameters[
                 "proteome"
             ].build_reaction_expression(
-                self.model, self.parameters["default_expression"]
+                self.model, None if default == LOWEST else default
             )
-        # Checking for condition in proteome and converting condition string to object if necessary
-        if isinstance(self.parameters["condition"], str):
-            if (
-                self.parameters["condition"]
-                not in self.parameters["proteome"].conditions
-            ):
-                logger.critical(
-                    "Condition "
-                    + self.parameters["condition"]
-                    + " not found in proteome!"
-                )
-            self.parameters["condition"] = self.parameters[
-                "proteome"
-            ].conditions.get_by_id(self.parameters["condition"])
+        # Pulling the condition, which must be one of the reaction proteome
+        proteome = self.parameters["proteome"]
+        condition = self.parameters["condition"]
+        if not isinstance(condition, str):
+            condition = condition.id
+        if condition not in proteome.conditions:
+            raise ValueError(f"Condition {condition} not found in proteome!")
+        self.parameters["condition"] = proteome.conditions.get_by_id(condition)
+        if default == LOWEST:
+            fractions = [
+                proteome.get_value(feature, condition, COLUMN_NORM)
+                for feature in proteome.features
+            ]
+            self.parameters["lowest_expression"] = min(
+                (value for value in fractions if value is not None), default=None
+            )
         # Adding flux fitting variables and constraints
         self.pkgmgr.getpkg("FluxFittingPkg").build_package(
             {
@@ -125,12 +129,8 @@ class ProteomeFittingPkg(BaseFBAPkg):
             expval = self.parameters["proteome"].get_value(
                 object.id, self.parameters["condition"], COLUMN_NORM
             )
-            if expval is None and self.parameters["default_expression"] is not None:
-                if self.parameters["default_expression"] == LOWEST:
-                    expval = (
-                        self.parameters["condition"].lowest
-                        / self.parameters["condition"].column_sum
-                    )
+            if expval is None and self.parameters["default_expression"] == LOWEST:
+                expval = self.parameters["lowest_expression"]
             if expval is not None:
                 prot = expval * self.parameters["prot_coef"]
                 if (
