@@ -279,6 +279,9 @@ core_rxns = {
     "rxn40505_c0": "=",
 }
 
+# Objective values this close to a maximum threshold count as at it, not over it
+TEST_THRESHOLD_TOLERANCE = 1e-6
+
 
 class MSModelUtil:
     mdlutls = {}
@@ -1802,7 +1805,11 @@ class MSModelUtil:
                 + "testing leads to infeasible problem. LP file printed to debug!"
             )
             return False
-        if value >= condition["threshold"] and condition["is_max_threshold"]:
+        # Reaching a maximum is not exceeding it, and a solver cannot tell the two apart.
+        # Without the tolerance, a tie (ATP from glucose: twice the core's 1 is the 2 that
+        # glycolysis makes) lets rounding fail every reaction tested after the first to reach it.
+        tolerance = TEST_THRESHOLD_TOLERANCE * max(1, abs(condition["threshold"]))
+        if value > condition["threshold"] + tolerance and condition["is_max_threshold"]:
             # logger.debug("Failed high:"+condition["media"].id+":"+str(new_objective)+";"+str(condition["threshold"]))
             return False
         elif value <= condition["threshold"] and not condition["is_max_threshold"]:
