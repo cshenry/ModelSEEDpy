@@ -6,6 +6,7 @@ from modelseedpy.fbapkg.basefbapkg import BaseFBAPkg
 from modelseedpy.fbapkg.revbinpkg import RevBinPkg
 from modelseedpy.fbapkg.reactionusepkg import ReactionUsePkg
 from modelseedpy.fbapkg.reactionactivationpkg import ReactionActivationPkg
+from modelseedpy.fbapkg.expressionactivationpkg import ExpressionActivationPkg
 from modelseedpy.fbapkg.simplethermopkg import SimpleThermoPkg
 from modelseedpy.fbapkg.totalfluxpkg import TotalFluxPkg
 from modelseedpy.fbapkg.bilevelpkg import BilevelPkg

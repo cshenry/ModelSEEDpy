@@ -6,6 +6,7 @@ import logging
 import re  # !!! import is never used
 from optlang.symbolics import Zero, add  # !!! add is never used
 import json as _json  # !!! import is never used
+from cobra.util.context import get_context
 from cobra.core import (
     Gene,
     Metabolite,
@@ -107,6 +108,20 @@ class BaseFBAPkg:
                 raise ValueError(f"Required argument {item} is missing!")
         self.parameters.update(defaults)  # we assign all defaults
         self.parameters.update(params)  # replace defaults with params
+
+    def _restore_on_context_exit(self, package):
+        """Inside a ``with model:`` block, make the package forget what it builds there, as the
+        model does."""
+        context = get_context(self.model)
+        if context:
+            variables = {kind: dict(v) for kind, v in package.variables.items()}
+            constraints = {kind: dict(c) for kind, c in package.constraints.items()}
+
+            def restore():
+                package.variables = variables
+                package.constraints = constraints
+
+            context(restore)
 
     def clear(self):
         cobra_objs = []

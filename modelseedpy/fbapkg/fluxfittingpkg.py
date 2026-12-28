@@ -4,7 +4,6 @@ from __future__ import absolute_import
 
 import logging
 
-from cobra.util.context import get_context
 from cobra.util.solver import interface_to_str, qp_solvers
 from optlang.symbolics import add
 from modelseedpy.fbapkg.basefbapkg import BaseFBAPkg
@@ -86,20 +85,6 @@ class FluxFittingPkg(BaseFBAPkg):
                 f"The solver {solver} cannot minimize squared errors. Use "
                 "quadratic_formulation=False, or a solver for quadratic problems."
             )
-
-    def _restore_on_context_exit(self, package):
-        """Inside a ``with model:`` block, make the package forget what it builds there, as the
-        model does."""
-        context = get_context(self.model)
-        if context:
-            variables = {kind: dict(v) for kind, v in package.variables.items()}
-            constraints = {kind: dict(c) for kind, c in package.constraints.items()}
-
-            def restore():
-                package.variables = variables
-                package.constraints = constraints
-
-            context(restore)
 
     def clear(self):
         """Remove the fit from the model."""

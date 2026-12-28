@@ -59,6 +59,7 @@ from modelseedpy.fbapkg import (
     RevBinPkg,
     ReactionUsePkg,
     ReactionActivationPkg,
+    ExpressionActivationPkg,
     SimpleThermoPkg,
     TotalFluxPkg,
     BilevelPkg,

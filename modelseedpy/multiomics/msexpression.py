@@ -9,6 +9,7 @@ from cobra.core.dictlist import DictList
 from cobra.core.gene import GPR
 
 from modelseedpy.core.msgenome import MSGenome, MSFeature
+from modelseedpy.core.msmodelutl import MSModelUtil
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,9 @@ COLUMN_NORM = 10
 LINEAR_TYPES = ("RelativeAbundance", "AbsoluteAbundance", "FPKM", "TPM")
 # NormalizedRatios are values relative to a baseline of 1, such as mutant growth rates
 VALUE_TYPES = LINEAR_TYPES + ("Log2", "NormalizedRatios")
+
+# Flux above which a reaction counts as active in a fitted solution
+ACTIVE_FLUX = 1e-6
 
 
 def compute_gene_score(expr, values, default, datatype="RelativeAbundance"):
@@ -527,6 +531,467 @@ class MSExpression:
         if not averages:
             raise ValueError(f"No data found for any of the strains {strain_list}")
         return self._with_data(pd.DataFrame(averages, index=self._data.index))
+
+    def _check_condition(self, condition):
+        if condition not in self.conditions:
+            raise ValueError(
+                f"Condition '{condition}' not found in expression data. "
+                f"Available conditions: {[c.id for c in self.conditions]}"
+            )
+
+    def _fit_activity(self, model, on_hash, off_hash, **parameters) -> dict:
+        """Solve the model with the objective of ExpressionActivationPkg, and group the reactions
+        by expression (on, off or none) and flux (on or off)."""
+        logger.info(f"{len(on_hash)} reactions are on and {len(off_hash)} are off")
+        with model.model:
+            model.pkgmgr.getpkg("ExpressionActivationPkg").build_package(
+                on_hash, off_hash, **parameters
+            )
+            solution = model.model.optimize()
+        if solution.status != "optimal":
+            raise RuntimeError(f"Optimization failed with status: {solution.status}")
+        output = {"solution": solution}
+        for expression in ("on", "off", "none"):
+            for flux in ("on", "off"):
+                output[f"{expression}_{flux}"] = []
+        for rxnid, flux in solution.fluxes.items():
+            expression = "on" if rxnid in on_hash else "none"
+            if rxnid in off_hash:
+                expression = "off"
+            state = "on" if abs(flux) > ACTIVE_FLUX else "off"
+            output[f"{expression}_{state}"].append(rxnid)
+        return output
+
+    def fit_model_expression_to_data(
+        self,
+        model,
+        condition: str,
+        default_coef: float = 0.00001,
+        activation_threshold: float = None,
+        deactivation_threshold: float = 0.000001,
+        on_coef_override: float = None,
+        off_coef_override: float = None,
+        analyze_solution_essentiality: bool = False,
+        use_activation_constraints: bool = False,
+    ) -> dict:
+        """Find fluxes that avoid the reactions with low expression.
+
+        The weighted sum of all fluxes is minimized, as in Becker and Palsson (2008), PLoS Comput
+        Biol 4:e1000082. Constrain growth first, or the solution has no flux at all. The model is
+        not changed.
+
+        A reaction is off if its value is below deactivation_threshold, and on if it is above
+        activation_threshold. For NormalizedRatios, the distance of the value from 1 is compared
+        instead. The weight of a reaction is the distance to the threshold, relative to it.
+
+        :param model: cobra model or MSModelUtil. If the expression is for reactions, it must be
+            for the reactions of this model.
+        :param condition: ID of the condition to fit
+        :param default_coef: weight of the reactions that are neither on nor off
+        :param activation_threshold: None to have no reactions that are on
+        :param on_coef_override: weight to use for all reactions that are on
+        :param off_coef_override: weight to use for all reactions that are off
+        :param analyze_solution_essentiality: also knock out each active reaction, with all
+            inactive ones closed, and compare the original objective
+        :param use_activation_constraints: reward flux through the reactions that are on.
+            Otherwise, activation_threshold only affects the grouping of the results.
+        :return: dict with
+            solution: the cobra Solution
+            on_on, on_off, off_on, off_off, none_on, none_off: reaction IDs, by expression and
+                then by flux
+            and, with analyze_solution_essentiality,
+            baseline_growth, zero_flux_count, active_count, essential_count, reduced_count
+            reactions: {reaction ID: dict with the result of its knockout}
+            on_on_reduced, off_on_reduced, none_on_reduced: the active reactions whose knockout
+                lowers the objective by more than 5%
+        :raises ValueError: if the values are neither RelativeAbundance nor NormalizedRatios;
+            use translate_data first
+        :raises RuntimeError: if the model has no solution
+        """
+        if (
+            activation_threshold is not None
+            and activation_threshold <= deactivation_threshold
+        ):
+            raise ValueError(
+                f"activation_threshold ({activation_threshold}) must be greater than "
+                f"deactivation_threshold ({deactivation_threshold})"
+            )
+        self._check_condition(condition)
+        if self.type not in ("RelativeAbundance", "NormalizedRatios"):
+            raise ValueError(
+                f"The values are {self.type}, and must be RelativeAbundance or NormalizedRatios"
+            )
+        model = MSModelUtil.get(model)
+        if isinstance(self.object, MSGenome):
+            expression = self.build_reaction_expression(model)
+        else:
+            expression = self
+            own = getattr(self.object, "model", self.object)
+            different = {r.id for r in own.reactions} ^ {
+                r.id for r in model.model.reactions
+            }
+            if different:
+                raise ValueError(
+                    "Models must match when fitting flux to data. "
+                    f"Only one of them has {sorted(different)[:10]}"
+                )
+
+        on_hash = {}
+        off_hash = {}
+        for rxnid, value in expression._data[condition].dropna().items():
+            if self.type == "NormalizedRatios":
+                value = abs(value - 1)
+            if activation_threshold is not None and value > activation_threshold:
+                on_hash[rxnid] = (value - activation_threshold) / (
+                    activation_threshold or 1
+                )
+            elif value < deactivation_threshold:
+                off_hash[rxnid] = (
+                    deactivation_threshold - value
+                ) / deactivation_threshold
+
+        output = self._fit_activity(
+            model,
+            on_hash,
+            off_hash,
+            other_coef=default_coef,
+            on_coeff=on_coef_override,
+            off_coeff=off_coef_override,
+            use_activation_constraints=use_activation_constraints,
+        )
+        if analyze_solution_essentiality:
+            output.update(
+                self._analyze_essentiality(model.model, output, on_hash, off_hash)
+            )
+        return output
+
+    @staticmethod
+    def _analyze_essentiality(model, output, on_hash, off_hash) -> dict:
+        """Knock out each active reaction of a solution, with all inactive ones closed."""
+        fluxes = output["solution"].fluxes
+        active = {rxnid: flux for rxnid, flux in fluxes.items() if abs(flux) > 1e-9}
+        result = {name: [] for name in ("on_on", "off_on", "none_on")}
+        reactions = {}
+        with model:
+            for rxn in model.reactions:
+                if rxn.id not in active:
+                    rxn.bounds = (0, 0)
+            baseline = model.slim_optimize(error_value=0)
+            if baseline <= 0:
+                raise RuntimeError("The fitted model does not grow without knockouts")
+            for rxnid, flux in active.items():
+                with model:
+                    model.reactions.get_by_id(rxnid).bounds = (0, 0)
+                    growth = model.slim_optimize(error_value=0)
+                ratio = growth / baseline
+                impact = "dispensable"
+                if ratio < 0.95:
+                    impact = "essential" if ratio < 0.01 else "reduced"
+                status = "on" if rxnid in on_hash else "none"
+                if rxnid in off_hash:
+                    status = "off"
+                if ratio < 0.95:
+                    result[f"{status}_on"].append(rxnid)
+                reactions[rxnid] = {
+                    "expression_data_status": status,
+                    "original_flux": flux,
+                    "ko_growth": growth,
+                    "growth_ratio": ratio,
+                    "impact": impact,
+                }
+        impacts = [reaction["impact"] for reaction in reactions.values()]
+        return {
+            **{f"{name}_reduced": rxnids for name, rxnids in result.items()},
+            "baseline_growth": baseline,
+            "zero_flux_count": len(fluxes) - len(active),
+            "active_count": len(active),
+            "essential_count": impacts.count("essential"),
+            "reduced_count": impacts.count("reduced"),
+            "reactions": reactions,
+        }
+
+    def fit_flux_to_mutant_growth_rate_data(
+        self,
+        model,
+        condition: str,
+        default_coef: float = 0.00001,
+        activation_threshold: float = 0.90,
+        deactivation_threshold: float = 0.95,
+        on_coef_override: float = None,
+        off_coef_override: float = None,
+        use_activation_constraints: bool = False,
+    ) -> dict:
+        """Find fluxes that avoid the reactions whose genes can be lost without slower growth.
+
+        The values are the growth rates of mutants without a gene, relative to the wildtype. A
+        gene is on if its mutant grows at activation_threshold or slower, and off if it grows at
+        deactivation_threshold or faster. A reaction has the lowest value of its genes, or its own
+        value if the data has one. The weights are 1 + 10 * the distance to the threshold.
+
+        The weighted sum of all fluxes is minimized. Constrain growth first, or the solution has
+        no flux at all. The model is not changed.
+
+        :param model: cobra model or MSModelUtil
+        :param condition: ID of the condition to fit
+        :param default_coef: weight of the reactions that are neither on nor off
+        :param on_coef_override: weight to use for all reactions that are on
+        :param off_coef_override: weight to use for all reactions that are off
+        :param use_activation_constraints: reward flux through the reactions that are on.
+            Otherwise, activation_threshold only affects the grouping of the results.
+        :return: dict with
+            solution: the cobra Solution
+            on_on, on_off, off_on, off_off, none_on, none_off: reaction IDs, by data and then by
+                flux
+            on_genes, off_genes: gene IDs
+            genes_on_on, genes_off_on: the genes with a reaction that is on, as {gene ID:
+                {"on_rxns": [...], "off_rxns": [...]}}
+            genes_on_off, genes_off_off: the other genes that have reactions, in the same form
+            genes_on_norxn, genes_off_norxn: the genes without reactions
+        :raises ValueError: if the values are not NormalizedRatios
+        :raises RuntimeError: if the model has no solution
+        """
+        if activation_threshold >= deactivation_threshold:
+            raise ValueError(
+                f"activation_threshold ({activation_threshold}) must be less than "
+                f"deactivation_threshold ({deactivation_threshold})"
+            )
+        self._check_condition(condition)
+        if self.type != "NormalizedRatios":
+            raise ValueError(
+                f"The values are {self.type}, and must be NormalizedRatios"
+            )
+        model = MSModelUtil.get(model)
+        values = self._data[condition].dropna().to_dict()
+        genes = self._match_genes(model.model)
+
+        on_hash = {}
+        off_hash = {}
+        gene_rxns = {}
+        for rxn in model.model.reactions:
+            features = [genes[gene.id] for gene in rxn.genes if gene.id in genes]
+            value = values.get(rxn.id)
+            if value is None:
+                value = min((values[f] for f in features if f in values), default=None)
+            if value is None:
+                continue
+            if value <= activation_threshold:
+                on_hash[rxn.id] = 1 + 10 * (activation_threshold - value)
+            elif value >= deactivation_threshold:
+                off_hash[rxn.id] = 1 + 10 * (value - deactivation_threshold)
+            for feature in features:
+                gene_rxns.setdefault(feature, []).append(rxn.id)
+
+        output = self._fit_activity(
+            model,
+            on_hash,
+            off_hash,
+            other_coef=default_coef,
+            on_coeff=on_coef_override,
+            off_coeff=off_coef_override,
+            use_activation_constraints=use_activation_constraints,
+        )
+        output["on_genes"] = [g for g, v in values.items() if v <= activation_threshold]
+        output["off_genes"] = [
+            g for g, v in values.items() if v >= deactivation_threshold
+        ]
+        for status in ("on", "off"):
+            groups = {"on": {}, "off": {}}
+            output[f"genes_{status}_norxn"] = []
+            for gene in output[f"{status}_genes"]:
+                if gene not in gene_rxns:
+                    output[f"genes_{status}_norxn"].append(gene)
+                    continue
+                rxns = {
+                    "on_rxns": [r for r in gene_rxns[gene] if r in on_hash],
+                    "off_rxns": [r for r in gene_rxns[gene] if r in off_hash],
+                }
+                groups["on" if rxns["on_rxns"] else "off"][gene] = rxns
+            output[f"genes_{status}_on"] = groups["on"]
+            output[f"genes_{status}_off"] = groups["off"]
+        return output
+
+    def fit_flux_to_proteomics_fold_change_data(
+        self,
+        model,
+        reference_condition: str,
+        target_condition: str,
+        reference_flux: dict,
+        zero_flux: float = 0.001,
+        fold_change_thresholds: list = (1.0, 2.0, 3.0),
+        quadratic_formulation: bool = True,
+    ) -> dict:
+        """Fit fluxes to the change of protein levels between two conditions.
+
+        The target flux of a reaction is its reference flux times the fold change of its protein,
+        limited to the range 0.33 to 3. If a reaction has several proteins, the lowest fold change
+        counts. Reactions without reference flux get no target. The model is not changed.
+
+        :param model: cobra model or MSModelUtil
+        :param reference_condition: ID of the condition that reference_flux belongs to
+        :param target_condition: ID of the condition to fit
+        :param reference_flux: {reaction ID: flux}, or the fluxes of a cobra Solution
+        :param zero_flux: flux to compare with, in flux_changes, for a reaction whose reference
+            flux is zero
+        :param fold_change_thresholds: log2 fold changes that divide flux_changes into levels.
+            Proteins that change by less than the first one are left out of protein_changes.
+        :param quadratic_formulation: True to minimize squared errors, which needs a solver for
+            quadratic problems; False to minimize absolute errors
+        :return: dict with
+            solution: the cobra Solution
+            target_flux: {reaction ID: flux} used for fitting
+            gene_fold_changes: {gene ID: dict}
+            fold_changes: {reaction ID: dict}, with the measured fold_change and the limited one,
+                target_fold_change
+            flux_changes: reactions whose flux increased or decreased by more than each
+                threshold, as "increased_1std", "decreased_1std", "increased_2std" and so on
+            protein_changes: the proteins that changed, as "significant_implemented" if the flux
+                of one of their reactions changed in the same direction, by at least 0.5 in log2,
+                and otherwise "significant_not_implemented"
+            reaction_matching: "matched" reactions, whose flux changed by between half and twice
+                the target fold change, and "not_matched"
+            statistics: counts, and mean and standard deviation of the relative errors
+        :raises ValueError: if the values are not Log2, or no reaction gets a target
+        :raises RuntimeError: if the model has no solution
+        """
+        self._check_condition(reference_condition)
+        self._check_condition(target_condition)
+        if self.type != "Log2":
+            raise ValueError(f"The values are {self.type}, and must be Log2")
+        model = MSModelUtil.get(model)
+        reference_flux = dict(reference_flux)
+
+        # Fold changes of genes, and of reactions. There is none if the protein is absent in both
+        # conditions, that is, if both logarithms are -inf.
+        reference = self._data[reference_condition]
+        log2_changes = (self._data[target_condition] - reference).dropna().to_dict()
+        gene_fold_changes = {
+            gene: {
+                "log2_fc": change,
+                "fold_change": 2**change,
+                "ref_value": self.get_value(gene, reference_condition),
+                "target_value": self.get_value(gene, target_condition),
+            }
+            for gene, change in log2_changes.items()
+        }
+        genes = self._match_genes(model.model)
+        fold_changes = {}
+        gene_rxns = {}
+        for rxn in model.model.reactions:
+            features = [genes[gene.id] for gene in rxn.genes if gene.id in genes]
+            features = sorted(f for f in features if f in log2_changes)
+            for feature in features:
+                gene_rxns.setdefault(feature, []).append(rxn.id)
+            if features:
+                change = min(log2_changes[feature] for feature in features)
+                fold_changes[rxn.id] = {
+                    "fold_change": 2**change,
+                    "target_fold_change": min(max(2**change, 0.33), 3),
+                    "log2_fc": change,
+                    "contributing_genes": features,
+                }
+        target_flux = {
+            rxnid: reference_flux[rxnid] * change["target_fold_change"]
+            for rxnid, change in fold_changes.items()
+            if abs(reference_flux.get(rxnid, 0)) > 1e-9
+        }
+        if not target_flux:
+            raise ValueError("No reaction has both a reference flux and a fold change")
+
+        with model.model:
+            model.pkgmgr.getpkg("FluxFittingPkg").build_package(
+                {
+                    "target_flux": target_flux,
+                    "set_objective": 1,
+                    "totalflux": 0,
+                    "quadratic_formulation": quadratic_formulation,
+                }
+            )
+            solution = model.model.optimize()
+        if solution.status != "optimal":
+            raise RuntimeError(f"Optimization failed with status: {solution.status}")
+        fluxes = solution.fluxes.to_dict()
+        ratios = {rxnid: fluxes[rxnid] / reference_flux[rxnid] for rxnid in target_flux}
+
+        flux_changes = {
+            f"{direction}_{level + 1}std": []
+            for direction in ("increased", "decreased")
+            for level in range(len(fold_change_thresholds))
+        }
+        for rxnid, before in reference_flux.items():
+            if not fluxes.get(rxnid):
+                continue
+            before = before if abs(before) > 1e-9 else zero_flux
+            change = float(np.log2(abs(fluxes[rxnid] / before)))
+            direction = "increased" if change > 0 else "decreased"
+            for level, threshold in enumerate(fold_change_thresholds):
+                if abs(change) > threshold:
+                    flux_changes[f"{direction}_{level + 1}std"].append(
+                        {
+                            "rxn_id": rxnid,
+                            "ref_flux": before,
+                            "fitted_flux": fluxes[rxnid],
+                            "log2_change": change,
+                        }
+                    )
+
+        implemented = {}
+        not_implemented = {}
+        for gene, change in gene_fold_changes.items():
+            log2_fc = change["log2_fc"]
+            if abs(log2_fc) < fold_change_thresholds[0]:
+                continue
+            entry = {"log2_fc": log2_fc, "fold_change": change["fold_change"]}
+            if gene not in gene_rxns:
+                not_implemented[gene] = {**entry, "reason": "no_reactions_in_model"}
+                continue
+            entry["reactions"] = gene_rxns[gene]
+            sizes = [abs(ratios[r]) for r in gene_rxns[gene] if r in ratios]
+            if any(s > 2**0.5 if log2_fc > 0 else s < 2**-0.5 for s in sizes):
+                implemented[gene] = entry
+            else:
+                not_implemented[gene] = {**entry, "reason": "flux_could_not_match"}
+
+        matched = []
+        not_matched = []
+        for rxnid, change in fold_changes.items():
+            expected = change["target_fold_change"]
+            entry = {"rxn_id": rxnid, "expected_fc": expected}
+            if rxnid not in ratios:
+                not_matched.append({**entry, "reason": "no_reference_flux"})
+                continue
+            entry["actual_fc"] = ratios[rxnid]
+            entry["contributing_genes"] = change["contributing_genes"]
+            if 0.5 <= ratios[rxnid] / expected <= 2:
+                matched.append(entry)
+            else:
+                not_matched.append({**entry, "reason": "fold_change_mismatch"})
+
+        errors = [
+            (fluxes[r] - target) / abs(target) for r, target in target_flux.items()
+        ]
+        return {
+            "solution": solution,
+            "target_flux": target_flux,
+            "fold_changes": fold_changes,
+            "gene_fold_changes": gene_fold_changes,
+            "flux_changes": flux_changes,
+            "protein_changes": {
+                "significant_implemented": implemented,
+                "significant_not_implemented": not_implemented,
+            },
+            "reaction_matching": {"matched": matched, "not_matched": not_matched},
+            "statistics": {
+                "flux_deviation_mean": float(np.mean(errors)),
+                "flux_deviation_std": float(np.std(errors)),
+                "flux_deviation_count": len(errors),
+                "total_reactions_with_fold_change": len(fold_changes),
+                "total_genes_with_fold_change": len(gene_fold_changes),
+                "reactions_matched": len(matched),
+                "reactions_not_matched": len(not_matched),
+                "proteins_implemented": len(implemented),
+                "proteins_not_implemented": len(not_implemented),
+            },
+        }
 
     def _condition_ids(self, conditions):
         """Return the given condition IDs that have data, by default all."""
