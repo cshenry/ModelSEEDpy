@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 
 from __future__ import absolute_import
-import logging
-
-logger = logging.getLogger(__name__)
 from modelseedpy.fbapkg.basefbapkg import BaseFBAPkg
-from modelseedpy.core.fbahelper import FBAHelper
 
-# Base class for FBA packages
+
 class ReactionActivationPkg(BaseFBAPkg):
+    """Adds a variable per reaction direction that is at most the flux in that direction and at
+    most max_value, so that maximizing the sum of these variables activates as many reactions
+    as possible. RevBinPkg keeps a reaction from being active in both directions."""
+
     def __init__(self, model):
         BaseFBAPkg.__init__(
             self,

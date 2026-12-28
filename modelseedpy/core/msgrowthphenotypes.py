@@ -29,11 +29,13 @@ class MSGrowthPhenotype:
         primary_compounds=[],
         name=None,
         gene_association_scores={},
-        objective=ObjectiveData.from_string("MAX{bio1}"),
+        objective=None,
         target_element=None,
         target_element_limit=10,
         parent=None,
     ):
+        if objective is None:
+            objective = ObjectiveData.from_string("MAX{bio1}")
         self.id = id
         self.name = name
         if name == None:
@@ -42,9 +44,15 @@ class MSGrowthPhenotype:
         self.experimental_value_is_binary = experimental_value_is_binary
         self.base_media = base_media
         self.knockouts = knockouts
-        self.additional_compounds = additional_compounds
+        # {compound id: uptake}. A list of ids, as KBase phenotype sets and the
+        # file loaders give, means uptake 100 each, the value dev used.
+        if isinstance(additional_compounds, dict):
+            self.additional_compounds = dict(additional_compounds)
+        else:
+            self.additional_compounds = {cpd: 100 for cpd in additional_compounds}
         self.primary_compounds = primary_compounds
         self.target_element = target_element
+        self.target_element_limit = target_element_limit
         self.gene_association_scores = gene_association_scores
         self.objective = objective
         self.parent = parent
@@ -76,7 +84,7 @@ class MSGrowthPhenotype:
             if self.gene_association_scores
             else {},
             "target_element": self.target_element,
-            "target_element_limit": getattr(self, "target_element_limit", 10),
+            "target_element_limit": self.target_element_limit,
             "objective": self.objective.to_string() if self.objective else None,
         }
 
@@ -151,7 +159,7 @@ class MSGrowthPhenotype:
                 cpd_hash[cpd] = 100  # Default flux for primary compounds
         full_media = MSMedia.from_dict(cpd_hash)
         if self.parent and self.parent.base_media:
-            print("Adding parent base media to phenotype media")
+            logger.debug("Adding parent base media to phenotype media")
             full_media.merge(self.parent.base_media, overwrite_overlap=False)
         return full_media
 
@@ -175,9 +183,11 @@ class MSGrowthPhenotype:
             objective_name=self.name,
             set_objective=True,
         )
-        # Setting media in model
+        # Setting media in model; a phenotype outside a set uses the set defaults
+        base_uptake = self.parent.base_uptake if self.parent else 0
+        base_excretion = self.parent.base_excretion if self.parent else 1000
         modelutl.pkgmgr.getpkg("KBaseMediaPkg").build_package(
-            self.build_media(), self.parent.base_uptake, self.parent.base_excretion
+            self.build_media(), base_uptake, base_excretion
         )
         # Adding transport reactions
         if add_missing_exchanges:
@@ -185,7 +195,7 @@ class MSGrowthPhenotype:
             output["missing_transports"] = ex_output
         # Adding elemental constraints
         if self.target_element:
-            print("Target element: " + self.target_element)
+            logger.debug("Target element: " + self.target_element)
             # Computing baseline growth
             reaction_exceptions = []
             modelutl.pkgmgr.getpkg("ElementUptakePkg").build_package(
@@ -193,13 +203,15 @@ class MSGrowthPhenotype:
                 exception_reactions=reaction_exceptions,
             )
             output["baseline_objective"] = modelutl.model.slim_optimize()
-            # Resetting elemental constraints with exception reactions
+            # Resetting elemental constraints, exempting the primary compounds'
+            # exchanges. exchange_hash() is keyed by Metabolite and holds one
+            # reaction each, so compound ids are resolved with find_met first.
             exchange_hash = modelutl.exchange_hash()
             for item in self.primary_compounds:
-                if item in exchange_hash:
-                    for rxn in exchange_hash[item]:
-                        if rxn not in reaction_exceptions:
-                            reaction_exceptions.append(rxn)
+                for met in modelutl.find_met(item):
+                    rxn = exchange_hash.get(met)
+                    if rxn is not None and rxn not in reaction_exceptions:
+                        reaction_exceptions.append(rxn)
             modelutl.pkgmgr.getpkg("ElementUptakePkg").clear()
             modelutl.pkgmgr.getpkg("ElementUptakePkg").build_package(
                 {self.target_element: self.target_element_limit},
@@ -360,7 +372,7 @@ class MSGrowthPhenotype:
                     ].lb = 0
             # Getting objective value
             solution = target_mdlutl.model.optimize()
-            print(self.id, solution.status, solution.objective_value)
+            logger.debug("%s %s %s", self.id, solution.status, solution.objective_value)
             output["pregapfill_objective_value"] = solution.objective_value
             output["objective_value"] = solution.objective_value
             output["class"] = "P"
@@ -499,7 +511,7 @@ class MSGrowthPhenotype:
                     solution = target_mdlutl.model.optimize()
                     if solution.objective_value > growth_threshold:
                         # Removing unneeded gapfilled reactions
-                        print("Removing unneeded gapfilled reaction: " + rxnid)
+                        logger.debug("Removing unneeded gapfilled reaction: " + rxnid)
                         to_remove.append(rxnid)
                     else:
                         if (
@@ -734,7 +746,7 @@ class MSGrowthPhenotypes:
             media = kbase_api.get_from_ws(pheno["media_ref"], None)
             geneko = []
             for gene in pheno["geneko_refs"]:
-                geneko.append(added_cpd.split("/").pop())
+                geneko.append(gene.split("/").pop())
             added_compounds = []
             for added_cpd in pheno["additionalcompound_refs"]:
                 added_compounds.append(added_cpd.split("/").pop())
@@ -845,7 +857,7 @@ class MSGrowthPhenotypes:
                     "media_ref": pheno.base_media.media_ref,
                     "normalizedGrowth": pheno.experimental_value,
                     "geneko_refs": pheno.knockouts,
-                    "additionalcompound_refs": pheno.additional_compounds,
+                    "additionalcompound_refs": list(pheno.additional_compounds),
                 }
             )
         return pheno_data
@@ -905,10 +917,10 @@ class MSGrowthPhenotypes:
         add_missing_exchanges=False,
         gapfill_negatives=False,
         msgapfill=None,
-        test_conditions=None,
         ignore_experimental_data=False,
         annoont=None,
         reaction_scores={},
+        test_conditions=None,
     ):
         """Simulates all the specified phenotype conditions and saves results
         Parameters
@@ -923,14 +935,15 @@ class MSGrowthPhenotypes:
             Indicates if the fluxes should be saved and returned with the results
         ignore_experimental_data : bool
             Indicates if existing growth data in the phenotype set should be ignored when computing the class of a simulated phenotype
+        test_conditions : list<dict>
+            With gapfill_negatives and msgapfill, filter the gapfilling database once with these conditions before the simulations
         """
         # Discerning input is model or mdlutl and setting internal links
         modelutl = model_or_mdlutl
         if not isinstance(model_or_mdlutl, MSModelUtil):
             modelutl = MSModelUtil.get(model_or_mdlutl)
         # Prefilter gapfilling database if gapfilling will be performed
-        if gapfill_negatives and msgapfill and test_conditions != None:
-            logger.info("Prefiltering gapfilling database before phenotype simulations")
+        if gapfill_negatives and msgapfill and test_conditions:
             msgapfill.prefilter(test_conditions=test_conditions)
         # Establishing output of the simulation method
         summary = {

@@ -94,7 +94,6 @@ class GapfillingPkg(BaseFBAPkg):
                 "default_excretion": 100,
                 "default_uptake": 0,
                 "minimum_obj": 0.01,
-                "minimize_exchanges": False,
                 "blacklist": [],
                 "base_media": None,
                 "objective": self.model.objective,
@@ -182,13 +181,20 @@ class GapfillingPkg(BaseFBAPkg):
     def compute_gapfilling_penalties(
         self, exclusion_solution=None, reaction_scores=None
     ):
-        """Builds gapfilling objective function for model
+        """Computes the penalty of every gapfilling candidate from its base penalty
         Parameters
         ----------
         exclusion_solution : [string rxn_id,string direction]
             Solution with reaction directions that should be removed from the gapfilling objective function
+        reaction_scores : {string base rxn_id : {string gene : float | {"probability" : float}}}
+            Scores between 0 and 1, by default the reaction_scores parameter. A penalty is
+            multiplied by 2 - the highest score of the reaction.
         """
-        self.gapfilling_penalties = self.base_gapfilling_penalties.copy()
+        # Copying the inner dictionaries too, because both steps below change them
+        self.gapfilling_penalties = {
+            rxn_id: dict(penalties)
+            for rxn_id, penalties in self.base_gapfilling_penalties.items()
+        }
         # Removing exclusion solution reactions from penalties dictionary
         if exclusion_solution:
             for item in exclusion_solution:
@@ -218,7 +224,7 @@ class GapfillingPkg(BaseFBAPkg):
                         score = reaction_scores[rxnid][gene]
                     if highest_score < score:
                         highest_score = score
-            factor = 2 - highest_score
+            factor = 2 - min(highest_score, 1)
             if "reverse" in self.gapfilling_penalties[reaction]:
                 self.gapfilling_penalties[reaction]["reverse"] = (
                     factor * self.gapfilling_penalties[reaction]["reverse"]
@@ -685,21 +691,27 @@ class GapfillingPkg(BaseFBAPkg):
     def knockout_gf_reactions_outside_solution(self, solution=None, flux_values=None):
         """
         This function is designed to KO all gap filled reactions not included in the solution
+
+        If flux_values is given, the directions that carry flux are kept open instead
         """
-        if solution == None:
-            solution = self.compute_gapfilled_solution()
-        if flux_values == None:
-            flux_values = self.modelutl.compute_flux_values_from_variables()
+        if solution is None:
+            solution = self.compute_gapfilled_solution(flux_values)
+        directions = {**solution["reversed"], **solution["new"]}
         for rxnobj in self.model.reactions:
             if rxnobj.id in self.gapfilling_penalties:
+                keep_reverse = directions.get(rxnobj.id) == "<"
+                keep_forward = directions.get(rxnobj.id) == ">"
+                if flux_values is not None:
+                    keep_reverse = flux_values[rxnobj.id]["reverse"] > zero_threshold
+                    keep_forward = flux_values[rxnobj.id]["forward"] > zero_threshold
                 if (
                     "reverse" in self.gapfilling_penalties[rxnobj.id]
-                    and flux_values[rxnobj.id]["reverse"] <= zero_threshold
+                    and not keep_reverse
                 ):
                     rxnobj.lower_bound = 0
                 if (
                     "forward" in self.gapfilling_penalties[rxnobj.id]
-                    and flux_values[rxnobj.id]["forward"] <= zero_threshold
+                    and not keep_forward
                 ):
                     rxnobj.upper_bound = 0
                 rxnobj.update_variable_bounds()
@@ -756,20 +768,27 @@ class GapfillingPkg(BaseFBAPkg):
         )
         return candidates
 
-    def run_test_conditions(self, condition_list, solution=None, max_iterations=10):
-        if solution == None:
-            solution = self.compute_gapfilled_solution()
+    def find_failing_reactions(self, condition_list, solution):
+        """Finds the reactions of a solution that make the model fail a test condition
+        Parameters
+        ----------
+        condition_list : list<dict>
+            Conditions to test on the model with no other gapfilled reactions
+        solution : dict
+            Gapfilling solution to be tested
+
+        Returns
+        -------
+        list<[obj reaction,{>|<}]>
+            Empty if every test passes, None if a test fails even without the solution
+        """
         reaction_list = []
-        for rxnid in solution["reversed"]:
-            reaction_list.append(
-                [self.model.reactions.get_by_id(rxnid), solution["reversed"][rxnid]]
-            )
-        for rxnid in solution["new"]:
-            reaction_list.append(
-                [self.model.reactions.get_by_id(rxnid), solution["new"][rxnid]]
-            )
+        for rxn_type in ["reversed", "new"]:
+            for rxnid in solution[rxn_type]:
+                reaction_list.append(
+                    [self.model.reactions.get_by_id(rxnid), solution[rxn_type][rxnid]]
+                )
         reaction_list = self.expansion_test_candidates(reaction_list, condition_list)
-        filtered_list = []
         with self.model:
             # Setting all gapfilled reactions not in the solution to zero
             self.knockout_gf_reactions_outside_solution(solution)
@@ -781,33 +800,52 @@ class GapfillingPkg(BaseFBAPkg):
             )
             for condition in condition_list:
                 condition["change"] = False
+        # Restoring lower bound on biomass constraint
+        self.reset_objective_minimum(self.parameters["minimum_obj"])
         if filtered_list is None:
             # reaction_expansion_test's sentinel: a test fails even with every
             # candidate reaction blocked, so no filtering can make it pass
             logger.warning(
                 "Gapfilling test conditions cannot be met by any filtering of the solution"
             )
+        return filtered_list
+
+    def block_reactions(self, reaction_list):
+        """Closes the direction of every item in a list<[obj reaction,{>|<}]>"""
+        for item in reaction_list:
+            logger.debug("Filtering:" + item[0].id + item[1])
+            if item[1] == ">":
+                self.model.reactions.get_by_id(item[0].id).upper_bound = 0
+            else:
+                self.model.reactions.get_by_id(item[0].id).lower_bound = 0
+
+    def run_test_conditions(self, condition_list, solution=None, max_iterations=10):
+        if solution is None:
+            solution = self.compute_gapfilled_solution()
+        filtered_list = self.find_failing_reactions(condition_list, solution)
+        if filtered_list is None:
             return None
         if len(filtered_list) > 0:
             if max_iterations > 0:
                 logger.warning("Gapfilling test failed " + str(11 - max_iterations))
                 # Forcing filtered reactions to zero
-                for item in filtered_list:
-                    if item[1] == ">":
-                        self.model.reactions.get_by_id(item[0].id).upper_bound = 0
-                    else:
-                        self.model.reactions.get_by_id(item[0].id).lower_bound = 0
-                # Restoring lower bound on biomass constraint
-                self.reset_objective_minimum(self.parameters["minimum_obj"])
+                self.block_reactions(filtered_list)
                 # Reoptimizing
-                self.model.optimize()
+                if self.model.optimize().status != "optimal":
+                    return None
                 return self.run_test_conditions(
                     condition_list, None, max_iterations - 1
                 )
             return None
         return solution
 
-    def test_gapfill_database(self, active_reactions=[]):
+    def test_gapfill_database(self, active_reactions=None):
+        """Tests if the target can reach its minimum objective with every candidate available
+        Parameters
+        ----------
+        active_reactions : list<[string rxn_id,string direction]>
+            If given, the forward reactions active in a parsimonious solution are added to it
+        """
         self.reset_objective_minimum(0, False)
         self.model.objective = self.original_objective
         self.test_solution = self.model.optimize()
@@ -825,11 +863,12 @@ class GapfillingPkg(BaseFBAPkg):
             or self.test_solution.objective_value < self.parameters["minimum_obj"]
         ):
             return False
-        # Running pFBA to determine active reactions for nonzero objective
-        solution = pfba(self.model)
-        for rxn in self.model.reactions:
-            if solution.fluxes[rxn.id] > 0:
-                active_reactions.append([rxn.id, ">"])
+        if active_reactions is not None:
+            # Running pFBA to determine active reactions for nonzero objective
+            solution = pfba(self.model)
+            for rxn in self.model.reactions:
+                if solution.fluxes[rxn.id] > 0:
+                    active_reactions.append([rxn.id, ">"])
         return True
 
     def reset_objective_minimum(self, min_objective, reset_params=True):
@@ -855,13 +894,31 @@ class GapfillingPkg(BaseFBAPkg):
     def filter_database_based_on_tests(
         self,
         test_conditions,
-        growth_conditions=[],
+        growth_conditions=None,
         base_filter=None,
         base_target="rxn00062_c0",
         base_filter_only=False,
         all_noncore=True,
-        active_reaction_sets=[],
+        active_reaction_sets=None,
     ):
+        """Blocks the reactions that make the model fail a test condition
+        Parameters
+        ----------
+        test_conditions : list<dict>
+            Conditions the filtered model must pass
+        growth_conditions : list<dict>
+            Conditions that must still pass when a reaction of the original model is blocked
+        base_filter : dict
+            A "gf_filter" attribute from an earlier run, blocked before testing
+        base_target : string
+            The objective in base_filter whose reactions are blocked
+        base_filter_only : bool
+            Block the reactions in base_filter and test nothing else
+        all_noncore : bool
+            Test the noncore reactions of the original model as well as the candidates
+        active_reaction_sets : list<list<[string rxn_id,string direction]>>
+            Reactions active in each growth condition, used to order the tests
+        """
         # Saving the current media
         current_media = self.get_current_media()
         # Clearing element uptake constraints
@@ -869,7 +926,6 @@ class GapfillingPkg(BaseFBAPkg):
         # Setting the minimal growth constraint to zero
         self.reset_objective_minimum(0, False)
         # Applying base filter
-        base_filter_list = []
         if base_filter != None:
             for media_id in base_filter:
                 if base_target in base_filter[media_id]:
@@ -880,7 +936,6 @@ class GapfillingPkg(BaseFBAPkg):
                             ][rxn_id]:
                                 if rxn_id in self.model.reactions:
                                     rxnobj = self.model.reactions.get_by_id(rxn_id)
-                                    base_filter_list.append([rxnobj, direction])
                                     if direction == ">":
                                         rxnobj.upper_bound = 0
                                     else:
@@ -912,7 +967,7 @@ class GapfillingPkg(BaseFBAPkg):
                 logger.debug("Reaction list: %d", len(rxndict))
                 filtered_list = self.modelutl.reaction_expansion_test(
                     rxnlist, test_conditions, active_reaction_sets=active_reaction_sets
-                )  # ,positive_growth=growth_conditions
+                )
                 if filtered_list is None:
                     # reaction_expansion_test's sentinel: the model fails a test even with every
                     # gapfilling candidate blocked, so no filtering can make the tests pass
@@ -925,43 +980,15 @@ class GapfillingPkg(BaseFBAPkg):
         if base_filter != None:
             gf_filter_att = self.modelutl.get_attributes("gf_filter", {})
             for media_id in base_filter:
-                if media_id not in gf_filter_att:
-                    gf_filter_att[media_id] = {}
-                if base_target in base_filter[media_id]:
-                    if base_target not in gf_filter_att[media_id]:
-                        gf_filter_att[media_id][base_target] = {}
-                    for threshold in base_filter[media_id][base_target]:
-                        if threshold not in gf_filter_att[media_id][base_target]:
-                            gf_filter_att[media_id][base_target][threshold] = {}
-                        for rxn_id in base_filter[media_id][base_target][threshold]:
-                            if (
-                                rxn_id
-                                not in gf_filter_att[media_id][base_target][threshold]
-                            ):
-                                gf_filter_att[media_id][base_target][threshold][
-                                    rxn_id
-                                ] = {}
-                            for direction in base_filter[media_id][base_target][
-                                threshold
-                            ][rxn_id]:
-                                if (
-                                    direction
-                                    not in gf_filter_att[media_id][base_target][
-                                        threshold
-                                    ][rxn_id]
-                                ):
-                                    gf_filter_att[media_id][base_target][threshold][
-                                        rxn_id
-                                    ][direction] = {}
-                                gf_filter_att[media_id][base_target][threshold][rxn_id][
-                                    direction
-                                ][direction] = base_filter[media_id][base_target][
-                                    threshold
-                                ][
-                                    rxn_id
-                                ][
-                                    direction
-                                ]
+                media_att = gf_filter_att.setdefault(media_id, {})
+                for threshold, rxns in (
+                    base_filter[media_id].get(base_target, {}).items()
+                ):
+                    threshold_att = media_att.setdefault(base_target, {}).setdefault(
+                        threshold, {}
+                    )
+                    for rxn_id in rxns:
+                        threshold_att.setdefault(rxn_id, {}).update(rxns[rxn_id])
         # Now constraining filtered reactions to zero
         for item in filtered_list:
             logger.debug("Filtering:" + item[0].id + item[1])

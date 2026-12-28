@@ -122,7 +122,9 @@ class MSMedia:
 
         Parameters:
             output_type (str): Type of output format. Options are:
-                - "minimal": Dict of compound_id -> upper_bound (default)
+                - "minimal": Dict of compound_id -> uptake rate, i.e. -lower_bound
+                  (default). This is the inverse of from_dict's minimal format, so
+                  from_dict(media.to_dict()) keeps every compound's uptake.
                 - "bounds": Dict of compound_id -> (lower_bound, upper_bound)
                 - "complete": Dict of compound_id -> {all MediaCompound fields}
 
@@ -130,7 +132,7 @@ class MSMedia:
             dict: Dictionary representation of the media in the specified format
 
         Examples:
-            Minimal: {'cpd00027': 1000}
+            Minimal: {'cpd00027': 10}
             Bounds: {'cpd00027': (-10, 1000)}
             Complete: {'cpd00027': {'id': 'cpd00027', 'lower_bound': -10,
                                     'upper_bound': 1000, 'concentration': 5.0,
@@ -140,7 +142,7 @@ class MSMedia:
 
         if output_type == "minimal":
             for compound in self.mediacompounds:
-                output[compound.id] = compound.upper_bound
+                output[compound.id] = -compound.lower_bound
 
         elif output_type == "bounds":
             for compound in self.mediacompounds:
@@ -265,6 +267,7 @@ class MSMedia:
                 compound.lower_bound,
                 compound.upper_bound,
                 concentration=compound.concentration,
+                name=compound.name,
             )
             copied_compounds.append(copied_compound)
 

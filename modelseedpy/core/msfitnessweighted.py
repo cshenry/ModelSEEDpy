@@ -445,7 +445,20 @@ class MSFitnessWeightedAnalysis:
             tests = self.atp_tests
             if tests is None:
                 tests = [self._empty_atp_test()]
-            gfpkg.filter_database_based_on_tests(tests)
+            # A forced ATP maintenance demand (lower bound > 0) makes the empty-medium test
+            # infeasible, which is not the same as failing it: relax the tested reactions'
+            # demand while the filter runs
+            demands = {}
+            for test in tests:
+                rxn = self.superset.reactions.get_by_id(test["objective"])
+                if rxn.lower_bound > 0:
+                    demands[rxn] = rxn.lower_bound
+                    rxn.lower_bound = 0
+            try:
+                gfpkg.filter_database_based_on_tests(tests)
+            finally:
+                for rxn, lower_bound in demands.items():
+                    rxn.lower_bound = lower_bound
             for rxn in self.superset.reactions:
                 lb0, ub0 = self.superset_bounds_before_filter.get(rxn.id, rxn.bounds)
                 dirs = ""
