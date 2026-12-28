@@ -49,6 +49,7 @@ from modelseedpy.core import (
     MSModelReport,
     AnnotationOntology,
     MSTemplateBuilder,
+    MSFitnessWeightedAnalysis,
 )
 from modelseedpy.core.exceptions import *
 
@@ -80,6 +81,7 @@ from modelseedpy.fbapkg import (
     ElementClosurePkg,
     ReactionActivationPkg,
     ExpressionActivationPkg,
+    FitnessWeightedFluxPkg,
 )
 
 from modelseedpy.multiomics import MSExpression

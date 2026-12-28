@@ -1,0 +1,176 @@
+From 452d60121e37cbc82028039debb3019cecdcc6b2 Mon Sep 17 00:00:00 2001
+From: Maestro Worker <maestro-worker@maestro.local>
+Date: Sat, 21 Nov 2026 12:32:42 -0600
+Subject: [PATCH] fix(atp): treat a None or non-optimal objective as below
+ minimum, never compare None
+
+cobra reports `objective_value is None` for an infeasible solve. Two sites
+compared that value against a minimum threshold before checking
+`solution.status`, so an unsatisfiable medium raised
+`TypeError: '<' not supported between instances of 'NoneType' and 'int'`
+instead of being recorded as failed. Seen on KBDL builds, where a medium whose
+compounds do not match the model took down the whole ATP correction.
+
+Both guards now order the checks so that a non-optimal status, and a None
+objective, take the same branch a below-minimum objective takes:
+
+- modelseedpy/core/msatpcorrection.py, evaluate_growth_media: the medium is
+  queued for gapfilling.
+- modelseedpy/fbapkg/gapfillingpkg.py, test_gapfill_database: the gapfilling
+  database is rejected. This also corrects a second, non-crashing bug -- an
+  `unbounded` solve carrying a large objective_value compared as "above
+  minimum" and so was accepted as usable.
+
+Tests: four cases in tests/core/test_msatpcorreption.py, each of which fails
+at d55034c (three with the TypeError at msatpcorrection.py:326 and
+gapfillingpkg.py:651, one on the unbounded status) and passes after.
+---
+ modelseedpy/core/msatpcorrection.py |  5 +-
+ modelseedpy/fbapkg/gapfillingpkg.py |  6 +-
+ tests/core/test_msatpcorreption.py  | 89 +++++++++++++++++++++++++++++
+ 3 files changed, 97 insertions(+), 3 deletions(-)
+
+diff --git a/modelseedpy/core/msatpcorrection.py b/modelseedpy/core/msatpcorrection.py
+index 16e862ef..038b59f9 100644
+--- a/modelseedpy/core/msatpcorrection.py
++++ b/modelseedpy/core/msatpcorrection.py
+@@ -323,8 +323,9 @@ class MSATPCorrection:
+                 output[media.id] = solution.objective_value
+ 
+                 if (
+-                    solution.objective_value < minimum_obj
+-                    or solution.status != "optimal"
++                    solution.status != "optimal"
++                    or solution.objective_value is None
++                    or solution.objective_value < minimum_obj
+                 ):
+                     media_list.append(media)
+                     min_objectives[media] = minimum_obj
+diff --git a/modelseedpy/fbapkg/gapfillingpkg.py b/modelseedpy/fbapkg/gapfillingpkg.py
+index dbc1441e..e7a35b92 100644
+--- a/modelseedpy/fbapkg/gapfillingpkg.py
++++ b/modelseedpy/fbapkg/gapfillingpkg.py
+@@ -648,7 +648,11 @@ class GapfillingPkg(BaseFBAPkg):
+             "minimum_obj"
+         ]
+         self.model.objective = self.parameters["gfobj"]
+-        if solution.objective_value < self.parameters["minimum_obj"]:
++        if (
++            solution.status != "optimal"
++            or solution.objective_value is None
++            or solution.objective_value < self.parameters["minimum_obj"]
++        ):
+             return False
+         return True
+ 
+diff --git a/tests/core/test_msatpcorreption.py b/tests/core/test_msatpcorreption.py
+index a60d33ec..3ef44834 100644
+--- a/tests/core/test_msatpcorreption.py
++++ b/tests/core/test_msatpcorreption.py
+@@ -1,10 +1,13 @@
+ # -*- coding: utf-8 -*-
+ import os
++from types import SimpleNamespace
++from unittest.mock import Mock
+ import pytest
+ import json
+ import cobra
+ from modelseedpy.core.mstemplate import MSTemplateBuilder
+ from modelseedpy import MSATPCorrection, MSMedia
++from modelseedpy.fbapkg.gapfillingpkg import GapfillingPkg
+ 
+ 
+ @pytest.fixture
+@@ -296,3 +299,89 @@ def test_ms_atp_correction_and_gap_fill1(
+     gap_fill.integrate_gapfill_solution(result)
+ 
+     # TODO: add some model testing assertion
++
++
++def test_infeasible_atp_medium_is_reported_failed(get_model, template, monkeypatch):
++    """An ATP medium the model cannot grow on must be queued for gapfilling,
++    not crash the evaluation.
++
++    cobra reports ``objective_value is None`` for an infeasible solve.
++    ``evaluate_growth_media`` used to compare that value against
++    ``minimum_obj`` *before* it looked at ``solution.status``, so an
++    unsatisfiable medium raised ``TypeError: '<' not supported between
++    instances of 'NoneType' and 'int'`` instead of being recorded as failed.
++    Observed on KBDL builds, where a medium whose compounds do not match the
++    model took down the whole ATP correction.
++
++    The guard has to test ``status`` first and ``is None`` second, so that a
++    ``None`` objective takes the same branch a below-minimum objective takes.
++    """
++    model = get_model()
++    # A non-zero ATP demand makes the solve on an unusable medium infeasible
++    # rather than merely zero-valued.
++    model.reactions.ATPM_c0.lower_bound = 8.39
++    medium = MSMedia.from_dict({"cpd99999": (-10, 1000)})
++    medium.id = "unmatched"
++    correction = MSATPCorrection(
++        model, template, atp_hydrolysis_id="ATPM_c0", load_default_medias=False
++    )
++    correction.atp_medias = [(medium, 5)]
++    monkeypatch.setattr(correction, "disable_noncore_reactions", lambda: None)
++    # ``evaluate_growth_media`` takes no "skip gapfilling" argument here, and
++    # builds ``self.msgapfill`` in ``__init__``, so the gapfilling step is
++    # stubbed rather than switched off.  Returning ``{}`` leaves the stats
++    # entry at the ``None`` the prescreen wrote.
++    correction.msgapfill = SimpleNamespace(
++        default_gapfill_templates=[],
++        lp_filename=None,
++        run_multi_gapfill=lambda *args, **kwargs: {},
++    )
++    optimize = model.optimize
++
++    def infeasible_with_none():
++        solution = optimize()
++        assert solution.status == "infeasible"
++        # Some solver versions return NaN; exercise the None result reported by KBDL.
++        solution.objective_value = None
++        return solution
++
++    monkeypatch.setattr(model, "optimize", infeasible_with_none)
++
++    assert correction.evaluate_growth_media() == {"unmatched": None}
++    assert correction.media_gapfill_stats[medium] is None
++
++
++@pytest.mark.parametrize(
++    "status,value", [("infeasible", None), ("optimal", None), ("unbounded", 100)]
++)
++def test_gapfill_database_rejects_unusable_solution(status, value):
++    """``test_gapfill_database`` must reject any solve that is not usably optimal.
++
++    The bare ``objective_value < minimum_obj`` comparison had two failure
++    modes: an infeasible solve carrying ``None`` raised ``TypeError``, and an
++    ``unbounded`` solve carrying a large value compared as "above minimum" and
++    so was accepted as a usable gapfilling database.  Non-optimal, and ``None``,
++    must both take the same branch the below-minimum comparison takes.
++
++    ``GapfillingPkg`` is built with ``object.__new__`` and hand-populated
++    because its real ``__init__`` needs a cobra model and a package manager,
++    neither of which this guard depends on.
++    """
++    pkg = object.__new__(GapfillingPkg)
++    pkg.model = SimpleNamespace(
++        objective=None,
++        optimize=Mock(
++            return_value=SimpleNamespace(status=status, objective_value=value)
++        ),
++    )
++    pkg.parameters = {"minimum_obj": 1, "origobj": "original", "gfobj": "gapfill"}
++    # The minimum-objective bound is driven through ObjConstPkg's constraint
++    # rather than through a helper method.
++    constraint = SimpleNamespace(lb=0)
++    pkg.pkgmgr = SimpleNamespace(
++        getpkg=Mock(
++            return_value=SimpleNamespace(constraints={"objc": {"1": constraint}})
++        )
++    )
++
++    assert pkg.test_gapfill_database() is False
+-- 
+2.43.0
+

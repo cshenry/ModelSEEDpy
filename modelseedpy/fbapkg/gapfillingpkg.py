@@ -820,8 +820,9 @@ class GapfillingPkg(BaseFBAPkg):
         self.reset_objective_minimum(self.parameters["minimum_obj"])
         self.model.objective = self.parameters["gfobj"]
         if (
-            self.test_solution.objective_value < self.parameters["minimum_obj"]
-            or self.test_solution.status == "infeasible"
+            self.test_solution.status != "optimal"
+            or self.test_solution.objective_value is None
+            or self.test_solution.objective_value < self.parameters["minimum_obj"]
         ):
             return False
         # Running pFBA to determine active reactions for nonzero objective

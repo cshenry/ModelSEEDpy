@@ -19,6 +19,7 @@ from modelseedpy.core.msminimalmedia import (
 from modelseedpy.core.mstemplate import MSTemplateBuilder
 from modelseedpy.core.msmodelreport import MSModelReport
 from modelseedpy.core.annotationontology import AnnotationOntology
+from modelseedpy.core.msfitnessweighted import MSFitnessWeightedAnalysis
 from modelseedpy.core.exceptions import *
 from modelseedpy.core.msenergyaudit import (
     energy_from_nothing,
