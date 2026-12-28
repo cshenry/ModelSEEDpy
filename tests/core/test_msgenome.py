@@ -83,3 +83,12 @@ def test_msgenome_from_protein_sequences_hash1():
 def test_msgenome_from_protein_sequences_hash2():
     genome = MSGenome.from_protein_sequences_hash({"gene1": "MKV", "gene2": "MKVLGD"})
     assert len(genome.features) == 2
+
+
+def test_search_for_gene_with_genes_that_have_no_aliases():
+    genome = MSGenome()
+    genome.add_features(
+        [MSFeature("gene1", ""), MSFeature("gene2", "", aliases=["old2"])]
+    )
+    assert genome.search_for_gene("old2").id == "gene2"
+    assert genome.search_for_gene("gene3") is None

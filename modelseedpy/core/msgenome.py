@@ -245,7 +245,7 @@ class MSGenome:
         return genome
 
     def alias_hash(self):
-        return {alias: gene for gene in self.features for alias in gene.aliases}
+        return {alias: gene for gene in self.features for alias in gene.aliases or []}
 
     def search_for_gene(self, query):
         if query in self.features:
