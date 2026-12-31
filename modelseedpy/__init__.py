@@ -46,6 +46,7 @@ from modelseedpy.core import (
     MSGapfill,
     MSEquation,
     MSFBA,
+    MSEnsemble,
     MSModelReport,
     AnnotationOntology,
 )
