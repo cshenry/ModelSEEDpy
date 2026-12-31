@@ -21,7 +21,7 @@ class MSFBA:
     model_or_mdlutl : cobra.Model or MSModelUtil
         Model to simulate
     media : MSMedia or None
-        Media to simulate growth in; None opens all exchanges, as in KBaseMediaPkg
+        Media to simulate growth in; with None, nothing can be taken up, as in KBaseMediaPkg
     objective_reactions : dict<string,float>, optional
         Coefficient of each reaction in the objective, by reaction ID. By default, the objective of
         the model is used.

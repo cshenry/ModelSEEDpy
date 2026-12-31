@@ -295,3 +295,10 @@ def test_saving_without_a_solution_raises(model, media):
 )
 def test_variable_class(low, high, expected):
     assert MSFBA.get_variable_class(low, high) == expected
+
+
+def test_nothing_is_taken_up_without_media(model):
+    assert model.slim_optimize() > 0
+    fba = MSFBA(model, None, fva=False)
+    assert fba.run().fluxes["bio1"] == pytest.approx(0)
+    assert fba.model.reactions.EX_cpd00001_e0.bounds == (0, 100)
